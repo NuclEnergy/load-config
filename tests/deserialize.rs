@@ -287,6 +287,22 @@ fn numbers_are_never_rounded_or_clamped() {
 }
 
 #[test]
+fn decimals_do_not_load_into_strings() {
+    let expected = "version: invalid type for string: decimal number, put it in quotes";
+
+    assert_error::<HashMap<String, String>>("version.json", r#"{"version": 1.10}"#, expected);
+    #[cfg(feature = "toml")]
+    assert_error::<HashMap<String, String>>("version.toml", "version = 1.10", expected);
+    #[cfg(feature = "yaml")]
+    assert_error::<HashMap<String, String>>("version.yaml", "version: 1.10", expected);
+
+    let quoted: String = load("version_quoted.json", r#""1.10""#).unwrap();
+    assert_eq!(quoted, "1.10");
+    // Integers have only one spelling in JSON, so nothing is lost.
+    assert_eq!(load::<String>("integer.json", "3306").unwrap(), "3306");
+}
+
+#[test]
 fn booleans_are_not_numbers() {
     assert_error::<u16>("bool_u16.json", "true", "invalid type for u16: boolean");
     assert_error::<f64>("bool_f64.json", "true", "invalid type for f64: boolean");

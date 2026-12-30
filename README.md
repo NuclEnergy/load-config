@@ -361,6 +361,8 @@ web.ports[1].port: invalid type for u16: out of range
 
 The path is also available in code as `Error::Field { path, .. }`, or `Error::NotFound(path)` for a missing field. Errors inside a `#[serde(flatten)]` or untagged field name the closest field outside of it.
 
+A decimal number does not load into a `String` field, because its exact text is lost: `version: 1.10` would become `"1.1"`. Put it in quotes. Integers do load into strings, but YAML drops leading zeros, so quote values such as `"007"` as well.
+
 Type and syntax errors name the kind of value that was found, not the value itself, so that secrets do not end up in logs. Two exceptions: an unknown enum variant is quoted, and custom `Deserialize` implementations write their own messages.
 
 ## Relative Path Resolution

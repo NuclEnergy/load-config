@@ -320,14 +320,14 @@ fn resolve_path(path: &Path, base_dir: Option<&Path>) -> PathBuf {
 
 /// Parses JSON, falling back to the verbatim text.
 ///
-/// A number or boolean that would not print back as the original text, such as
-/// `1.10` or `1e10`, also stays text: it may be a version or a password. Numeric
-/// and boolean fields parse it on demand.
+/// Decimal numbers such as `1.10` or `1e10` also stay text, because they may be a
+/// version or a password. So does an integer or boolean surrounded by whitespace.
+/// Numeric and boolean fields parse the text on demand.
 #[cfg(feature = "json")]
 fn parse_string_like_value(value: &str) -> Value {
     match serde_json::from_str::<Value>(value) {
         Ok(parsed @ (Value::None | Value::String(_) | Value::Dict(_) | Value::List(_))) => parsed,
-        Ok(scalar) if scalar.to_string() == value => scalar,
+        Ok(scalar) if !matches!(scalar, Value::Float(_)) && scalar.to_string() == value => scalar,
         _ => Value::String(value.to_owned()),
     }
 }

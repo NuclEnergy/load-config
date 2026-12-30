@@ -22,7 +22,8 @@
 - YAML files with several documents, merge keys (`<<`), or a value that does not match its tag are errors. The extra documents and the value used to be dropped, and `<<` was loaded as an ordinary field
 - `true` and `false` no longer load into numeric fields
 - A list with more elements than the tuple or array it loads into is an error; the extra elements used to be dropped
-- An environment variable holding a number that does not print back identically, such as `1.10` or `1e10`, is kept as a string in `Value`. Plain numeric fields still parse it, but `#[serde(flatten)]` and untagged fields see a string
+- An unquoted decimal number no longer loads into a string field: `version = 1.10` used to become `"1.1"`. Put it in quotes
+- An environment variable holding a decimal number, such as `1.10` or `1e10`, is a string in `Value`. Plain numeric fields still parse it, but `#[serde(flatten)]` and untagged fields see a string
 - Integer fields no longer accept environment variables written as `3306.0` or `1e3`
 - Strings that contain a number or boolean can be loaded into numeric and boolean fields
 

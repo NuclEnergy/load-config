@@ -10,6 +10,7 @@ fn load_env<T: DeserializeOwned>(name: &str, value: &str) -> Result<T, load_conf
 #[test]
 fn string_field_keeps_the_exact_text() {
     for text in [
+        "1.5",
         "1.10",
         "1e10",
         "12345678901234567890123",

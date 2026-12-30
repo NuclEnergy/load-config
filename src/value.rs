@@ -349,7 +349,11 @@ impl TryFrom<Value> for String {
             Value::I128(i128) => Ok(i128.to_string()),
             Value::U64(u64) => Ok(u64.to_string()),
             Value::U128(u128) => Ok(u128.to_string()),
-            Value::Float(f64) => Ok(f64.to_string()),
+            // The original text is lost: `1.10` would become "1.1".
+            Value::Float(_) => Err(Error::Message(
+                "invalid type for string: decimal number, put it in quotes to keep its exact text"
+                    .to_string(),
+            )),
             other => Err(Error::Message(format!(
                 "invalid type for string: {}",
                 other.kind()
