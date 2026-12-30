@@ -1,5 +1,11 @@
 # load-config
 
+[![CI](https://github.com/NuclEnergy/load-config/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/NuclEnergy/load-config/actions/workflows/ci.yml)
+[![crates.io](https://img.shields.io/crates/v/load-config)](https://crates.io/crates/load-config)
+[![docs.rs](https://img.shields.io/docsrs/load-config)](https://docs.rs/load-config)
+[![Rust version](https://img.shields.io/crates/msrv/load-config)](https://github.com/NuclEnergy/load-config/blob/main/Cargo.toml)
+[![License](https://img.shields.io/crates/l/load-config)](https://github.com/NuclEnergy/load-config/blob/main/LICENSE)
+
 Load typed configuration from JSON, JSON5, TOML, YAML, environment variables, or strings. A config file can pull in other files and variables:
 
 ```toml
