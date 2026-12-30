@@ -268,7 +268,10 @@ Notes about YAML support:
 - YAML integers, booleans, strings, and floats are supported
 - Relative `$path` references inside YAML files are resolved relative to the YAML file location
 - Complex YAML mapping keys are not supported
-- YAML aliases are not supported
+- Anchors and aliases are supported, but merge keys (`<<`) are an error
+- Every alias copies its anchor, so nested aliases can grow a small file into gigabytes. Do not load YAML from untrusted sources
+- A file must contain a single YAML document
+- A value that does not match its tag, such as `!!int abc`, is an error
 
 Notes about TOML support:
 
@@ -348,7 +351,7 @@ Common errors include:
 - `$glob` patterns that match no files
 - missing environment variables
 - type conversion failures during deserialization
-- unsupported YAML constructs such as complex mapping keys or aliases
+- unsupported YAML constructs such as complex mapping keys, merge keys, or multiple documents
 
 Conversion errors start with the path of the field:
 

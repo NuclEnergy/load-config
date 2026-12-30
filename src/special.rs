@@ -353,11 +353,20 @@ fn load_yaml_value(content: &str, path: &Path) -> Result<Value, Error> {
         ))
     })?;
 
-    let Some(doc) = docs.into_iter().next() else {
-        return Ok(Value::None);
+    let convert = || {
+        let mut docs = docs.into_iter();
+        let doc = docs.next();
+
+        if docs.next().is_some() {
+            return Err(Error::Message(
+                "multiple YAML documents in one file are not supported".to_string(),
+            ));
+        }
+
+        doc.map_or(Ok(Value::None), yaml_to_value)
     };
 
-    yaml_to_value(doc).map_err(|err| {
+    convert().map_err(|err| {
         Error::Message(format!(
             "failed to convert YAML from {}: {err}",
             path.display()
@@ -366,9 +375,13 @@ fn load_yaml_value(content: &str, path: &Path) -> Result<Value, Error> {
 }
 
 #[cfg(feature = "yaml")]
-fn yaml_to_value(yaml: yaml_rust2::Yaml) -> Result<Value, String> {
+fn yaml_to_value(yaml: yaml_rust2::Yaml) -> Result<Value, Error> {
     match yaml {
-        yaml_rust2::Yaml::Null | yaml_rust2::Yaml::BadValue => Ok(Value::None),
+        yaml_rust2::Yaml::Null => Ok(Value::None),
+        // Produced for `!!int abc` and for an alias inside its own anchor.
+        yaml_rust2::Yaml::BadValue => Err(Error::Message(
+            "invalid YAML value: it does not match its tag or refers to itself".to_string(),
+        )),
         yaml_rust2::Yaml::Boolean(value) => Ok(Value::Bool(value)),
         yaml_rust2::Yaml::Integer(value) => {
             if value >= 0 {
@@ -377,16 +390,12 @@ fn yaml_to_value(yaml: yaml_rust2::Yaml) -> Result<Value, String> {
                 Ok(Value::I64(value))
             }
         }
-        yaml_rust2::Yaml::Real(value) => {
-            let parsed = value
-                .parse::<f64>()
-                .map_err(|err| format!("invalid YAML float {value:?}: {err}"))?;
-            Ok(Value::Float(parsed))
-        }
+        yaml_rust2::Yaml::Real(text) => yaml_real_to_value(text),
         yaml_rust2::Yaml::String(value) => Ok(Value::String(value)),
         yaml_rust2::Yaml::Array(values) => values
             .into_iter()
-            .map(yaml_to_value)
+            .enumerate()
+            .map(|(index, value)| yaml_to_value(value).map_err(|err| err.in_element(index)))
             .collect::<Result<Vec<_>, _>>()
             .map(Value::List),
         yaml_rust2::Yaml::Hash(map) => {
@@ -394,31 +403,61 @@ fn yaml_to_value(yaml: yaml_rust2::Yaml) -> Result<Value, String> {
 
             for (key, value) in map {
                 let key = yaml_key_to_string(key)?;
-                let value = yaml_to_value(value)?;
+                if key == "<<" {
+                    return Err(Error::Message(
+                        "YAML merge keys (<<) are not supported".to_string(),
+                    ));
+                }
+
+                let value = yaml_to_value(value).map_err(|err| err.in_member(&key))?;
                 values.insert(key, value);
             }
 
             Ok(Value::Dict(values))
         }
-        yaml_rust2::Yaml::Alias(alias) => Err(format!("YAML alias {alias} is not supported")),
+        yaml_rust2::Yaml::Alias(alias) => Err(Error::Message(format!(
+            "YAML alias {alias} is not supported"
+        ))),
     }
 }
 
+/// `yaml-rust2` also reports integers outside the `i64` range as `Real`.
 #[cfg(feature = "yaml")]
-fn yaml_key_to_string(key: yaml_rust2::Yaml) -> Result<String, String> {
+fn yaml_real_to_value(text: String) -> Result<Value, Error> {
+    if text.parse::<i64>().is_err() {
+        if let Ok(int) = text.parse() {
+            return Ok(Value::U64(int));
+        }
+        if let Ok(int) = text.parse() {
+            return Ok(Value::U128(int));
+        }
+        if let Ok(int) = text.parse() {
+            return Ok(Value::I128(int));
+        }
+    }
+
+    // Unlike `str::parse`, this knows the YAML spellings `.inf` and `.nan`.
+    yaml_rust2::Yaml::Real(text)
+        .as_f64()
+        .map(Value::Float)
+        .ok_or_else(|| Error::Message("invalid YAML float".to_string()))
+}
+
+#[cfg(feature = "yaml")]
+fn yaml_key_to_string(key: yaml_rust2::Yaml) -> Result<String, Error> {
     match key {
         yaml_rust2::Yaml::String(value) => Ok(value),
         yaml_rust2::Yaml::Integer(value) => Ok(value.to_string()),
         yaml_rust2::Yaml::Real(value) => Ok(value),
         yaml_rust2::Yaml::Boolean(value) => Ok(value.to_string()),
         yaml_rust2::Yaml::Null => Ok("null".to_string()),
-        yaml_rust2::Yaml::BadValue => Err("invalid YAML mapping key".to_string()),
-        yaml_rust2::Yaml::Alias(alias) => Err(format!(
+        yaml_rust2::Yaml::BadValue => Err(Error::Message("invalid YAML mapping key".to_string())),
+        yaml_rust2::Yaml::Alias(alias) => Err(Error::Message(format!(
             "YAML alias {alias} is not supported as a mapping key"
+        ))),
+        yaml_rust2::Yaml::Array(_) | yaml_rust2::Yaml::Hash(_) => Err(Error::Message(
+            "complex YAML mapping keys are not supported".to_string(),
         )),
-        yaml_rust2::Yaml::Array(_) | yaml_rust2::Yaml::Hash(_) => {
-            Err("complex YAML mapping keys are not supported".to_string())
-        }
     }
 }
 
