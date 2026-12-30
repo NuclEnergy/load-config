@@ -17,6 +17,9 @@ pub enum Value {
     String(String),
     Dict(Dict),
     List(List),
+    /// A `$env` directive naming a variable that is not set, without a `$default`.
+    /// It loads into an `Option` as `None` and is an error for any other type.
+    UnsetEnv(String),
 }
 
 pub(crate) type List = Vec<Value>;
@@ -99,7 +102,7 @@ impl std::fmt::Display for Value {
         use std::fmt::Write;
 
         match self {
-            Self::None => write!(f, "None"),
+            Self::None | Self::UnsetEnv(_) => write!(f, "None"),
             Self::Bool(value) => write!(f, "{value}"),
             Self::String(value) => write!(f, "{value}"),
             Self::I64(value) => write!(f, "{value}"),
@@ -160,43 +163,64 @@ impl Value {
         base_dir: Option<&Path>,
         chain: &mut Vec<String>,
     ) -> Result<Self, Error> {
-        let is_alone = dict.len() == 1;
-        let mut resolved = Map::default();
+        let mut directive = None;
+        let mut default = None;
+        let mut members = Map::default();
 
         for (key, value) in dict {
-            if !Special::is_special_key(&key) {
-                resolved.insert(key, value.resolve_within(base_dir, chain)?);
-                continue;
+            if key == "$default" {
+                default = Some(value);
+            } else if directive.is_none() && Special::is_special_key(&key) {
+                directive = Some((key, value));
+            } else {
+                members.insert(key, value);
             }
-
-            if !is_alone {
-                return Err(Error::Message(format!(
-                    "special member {key} cannot be combined with other members"
-                )));
-            }
-
-            let Value::String(raw) = value else {
-                return Err(Error::Message(format!(
-                    "special member {key} expects a string value"
-                )));
-            };
-
-            let special = match key.as_str() {
-                "$path" => Special::new_path(&raw),
-                "$env" => Special::new_env(&raw),
-                "$text" => Special::new_text(&raw),
-                "$glob" => Special::new_glob(&raw),
-                _ => unreachable!("checked by is_special_key"),
-            };
-            return special.load_value_within(base_dir, chain);
         }
 
-        Ok(Self::Dict(resolved))
+        let Some((key, value)) = directive else {
+            if default.is_some() {
+                return Err(Error::Message(
+                    "special member $default can only be used with $env".to_string(),
+                ));
+            }
+
+            let mut resolved = Map::default();
+            for (key, value) in members {
+                resolved.insert(key, value.resolve_within(base_dir, chain)?);
+            }
+            return Ok(Self::Dict(resolved));
+        };
+
+        if !members.is_empty() || (default.is_some() && key != "$env") {
+            return Err(Error::Message(format!(
+                "special member {key} cannot be combined with other members"
+            )));
+        }
+
+        let Value::String(raw) = value else {
+            return Err(Error::Message(format!(
+                "special member {key} expects a string value"
+            )));
+        };
+
+        let special = match key.as_str() {
+            "$path" => Special::new_path(&raw),
+            "$env" => Special::new_env(&raw),
+            "$text" => Special::new_text(&raw),
+            "$glob" => Special::new_glob(&raw),
+            _ => unreachable!("checked by is_special_key"),
+        };
+
+        match (special.load_value_within(base_dir, chain)?, default) {
+            (Self::UnsetEnv(_), Some(default)) => default.resolve_within(base_dir, chain),
+            (value, _) => Ok(value),
+        }
     }
 
-    /// Names the kind of value for error messages, which must not reveal the value itself.
-    pub(crate) fn kind(&self) -> &'static str {
-        match self {
+    /// Reports a value of the wrong type. Names only its kind, because the value
+    /// itself may be a secret.
+    pub(crate) fn mismatch(&self, expectation: &str) -> Error {
+        let kind = match self {
             Self::None => "null",
             Self::Bool(_) => "boolean",
             Self::I64(_) | Self::I128(_) | Self::U64(_) | Self::U128(_) => "integer",
@@ -204,7 +228,14 @@ impl Value {
             Self::String(_) => "string",
             Self::Dict(_) => "map",
             Self::List(_) => "sequence",
-        }
+            Self::UnsetEnv(name) => {
+                return Error::Message(format!(
+                    "failed to read environment variable {name}: environment variable not found"
+                ));
+            }
+        };
+
+        Error::Message(format!("{expectation} {kind}"))
     }
 }
 
@@ -330,10 +361,7 @@ impl TryFrom<Value> for bool {
             Value::U128(u128) => Ok(u128 != 0),
             Value::Float(f64) => Ok(f64 != 0.0),
             Value::String(string) => parse_text(&string, "bool"),
-            other => Err(Error::Message(format!(
-                "invalid type for bool: {}",
-                other.kind()
-            ))),
+            other => Err(other.mismatch("invalid type for bool:")),
         }
     }
 }
@@ -354,10 +382,7 @@ impl TryFrom<Value> for String {
                 "invalid type for string: decimal number, put it in quotes to keep its exact text"
                     .to_string(),
             )),
-            other => Err(Error::Message(format!(
-                "invalid type for string: {}",
-                other.kind()
-            ))),
+            other => Err(other.mismatch("invalid type for string:")),
         }
     }
 }
@@ -373,10 +398,7 @@ impl TryFrom<Value> for f64 {
             Value::U128(u128) => Ok(u128 as f64),
             Value::Float(f64) => Ok(f64),
             Value::String(string) => parse_text(&string, "f64"),
-            other => Err(Error::Message(format!(
-                "invalid type for f64: {}",
-                other.kind()
-            ))),
+            other => Err(other.mismatch("invalid type for f64:")),
         }
     }
 }
@@ -417,10 +439,7 @@ macro_rules! impl_try_from_for_integers {
                         Value::Float(float) => return whole_number(float, target)?.try_into(),
                         Value::String(string) => return parse_text(&string, target),
                         other => {
-                            return Err(Error::Message(format!(
-                                "invalid type for {target}: {}",
-                                other.kind()
-                            )));
+                            return Err(other.mismatch(&format!("invalid type for {target}:")));
                         }
                     }
                     .ok_or_else(|| {

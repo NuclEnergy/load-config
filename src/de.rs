@@ -13,7 +13,7 @@ impl<'de> de::Deserializer<'de> for Value {
         V: de::Visitor<'de>,
     {
         match self {
-            Self::None => visitor.visit_unit(),
+            Self::None | Self::UnsetEnv(_) => visitor.visit_unit(),
             Self::Bool(b) => visitor.visit_bool(b),
             Self::I64(i) => visitor.visit_i64(i),
             Self::I128(i) => visitor.visit_i128(i),
@@ -159,10 +159,9 @@ impl<'de> de::Deserializer<'de> for Value {
                     .collect::<Result<Vec<_>, _>>()?;
                 visitor.visit_byte_buf(bytes)
             }
-            other => Err(Error::Message(format!(
-                "invalid type for bytes: expected string or sequence, got {}",
-                other.kind()
-            ))),
+            other => {
+                Err(other.mismatch("invalid type for bytes: expected string or sequence, got"))
+            }
         }
     }
 
@@ -178,7 +177,7 @@ impl<'de> de::Deserializer<'de> for Value {
         V: de::Visitor<'de>,
     {
         match self {
-            Value::None => visitor.visit_none(),
+            Value::None | Value::UnsetEnv(_) => visitor.visit_none(),
             _ => visitor.visit_some(self),
         }
     }
@@ -189,10 +188,7 @@ impl<'de> de::Deserializer<'de> for Value {
     {
         match self {
             Value::None => visitor.visit_unit(),
-            other => Err(Error::Message(format!(
-                "invalid type for unit: expected null, got {}",
-                other.kind()
-            ))),
+            other => Err(other.mismatch("invalid type for unit: expected null, got")),
         }
     }
 
@@ -224,10 +220,7 @@ impl<'de> de::Deserializer<'de> for Value {
     {
         match self {
             Value::List(values) => visit_list(values, visitor),
-            other => Err(Error::Message(format!(
-                "invalid type for sequence: expected list, got {}",
-                other.kind()
-            ))),
+            other => Err(other.mismatch("invalid type for sequence: expected list, got")),
         }
     }
 
@@ -256,10 +249,7 @@ impl<'de> de::Deserializer<'de> for Value {
     {
         match self {
             Value::Dict(map) => visitor.visit_map(MapAccess::new(map)),
-            other => Err(Error::Message(format!(
-                "invalid type for map: expected dict, got {}",
-                other.kind()
-            ))),
+            other => Err(other.mismatch("invalid type for map: expected dict, got")),
         }
     }
 
@@ -430,8 +420,8 @@ impl<'de> de::EnumAccess<'de> for EnumAccess {
             _ => None,
         }
         .ok_or_else(|| {
-            Error::Message(format!(
-                "value of enum {} should be represented by either string or table with exactly one key",
+            self.value.mismatch(&format!(
+                "invalid type for enum {}: expected string or map with exactly one key, got",
                 self.name
             ))
         })?;

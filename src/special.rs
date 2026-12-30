@@ -54,16 +54,17 @@ impl<'a> Special<'a> {
 }
 
 fn load_value_from_env(name: &str, chain: &mut Vec<String>) -> Result<Value, Error> {
-    let value = std::env::var(name).map_err(|err| {
-        // `VarError::NotUnicode` prints the value, which may be a secret.
-        let reason = match err {
-            VarError::NotPresent => "environment variable not found",
-            VarError::NotUnicode(_) => "value is not valid UTF-8",
-        };
-        Error::Message(format!(
-            "failed to read environment variable {name}: {reason}"
-        ))
-    })?;
+    let value = match std::env::var(name) {
+        Ok(value) => value,
+        // Whether this is an error depends on `$default` and on the type of the field.
+        Err(VarError::NotPresent) => return Ok(Value::UnsetEnv(name.to_owned())),
+        // The error's own message prints the value, which may be a secret.
+        Err(VarError::NotUnicode(_)) => {
+            return Err(Error::Message(format!(
+                "failed to read environment variable {name}: value is not valid UTF-8"
+            )));
+        }
+    };
 
     resolve_source(
         parse_string_like_value(&value),

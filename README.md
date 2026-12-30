@@ -190,6 +190,21 @@ then the resolved result can deserialize as:
 - `String` fields receive the exact text, so a version `1.10` or a password `1e10` is not changed
 - Numeric and boolean fields parse the text
 
+When the variable is not set:
+
+- An `Option` field is `None`
+- Any other field is an error that names the variable
+- `$default` provides a value instead. It can be any value, including another directive:
+
+```json
+{
+  "port": { "$env": "APP_PORT", "$default": 3306 },
+  "password": { "$env": "APP_PASSWORD", "$default": { "$text": "password.txt" } }
+}
+```
+
+A variable that is set to an empty string counts as set.
+
 ### `$text`
 
 Use `$text` to replace the current node with the contents of a UTF-8 text file as a string. The file extension does not matter, so it works for `.pem`, `.crt`, `.key`, or files with no extension.
@@ -216,7 +231,7 @@ Input:
 
 Special directives can be nested and are resolved recursively.
 
-- A directive must be the only field in its object. Any other field next to it is an error
+- A directive must be the only field in its object, except for `$default` next to `$env`. Any other field is an error
 - A file or environment variable that ends up loading itself returns a `circular reference` error
 
 For example:
@@ -296,7 +311,7 @@ let value = Loader::load_value_from_path("config.toml")?;
 let value = Loader::load_value_from_env("APP_CONFIG")?;
 ```
 
-Both return a `load_config::Value`.
+Both return a `load_config::Value`. A `$env` directive whose variable is not set appears in it as `Value::UnsetEnv`.
 
 ### Load a plain text file
 
@@ -349,7 +364,7 @@ Common errors include:
 - invalid special directive shape
 - circular references
 - `$glob` patterns that match no files
-- missing environment variables
+- missing environment variables without a `$default`, unless the field is an `Option`
 - type conversion failures during deserialization
 - unsupported YAML constructs such as complex mapping keys, merge keys, or multiple documents
 

@@ -67,10 +67,13 @@ impl<'a> Source<'a> {
     where
         T: DeserializeOwned,
     {
-        T::deserialize(self.load_value()?)
+        T::deserialize(self.special.load_value()?)
     }
 
     pub fn load_value(&self) -> Result<Value, Error> {
-        self.special.load_value()
+        match self.special.load_value()? {
+            unset @ Value::UnsetEnv(_) => Err(unset.mismatch("")),
+            value => Ok(value),
+        }
     }
 }

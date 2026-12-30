@@ -5,6 +5,7 @@
 ### Added
 
 - `$glob` special directive that loads every matching file into a list, sorted by file name
+- `$default` next to `$env` provides a value for when the variable is not set
 - `Value` is now exported, so the result of `load_value_*` can be named and matched on
 - Conversion errors name the field, as in `web.ports[1].port: invalid type for u16: out of range`
 - Map keys can be numbers, booleans, enums, and newtypes
@@ -12,7 +13,8 @@
 
 ### Changed
 
-- `$glob` is now a reserved key
+- `$glob` and `$default` are now reserved keys
+- An unset `$env` variable loads into an `Option` as `None`. For other types it is still an error, which now also names the field
 - `$path`, `$glob`, `$env` or `$text` next to other fields in the same object is now an error; it used to be silently ignored
 - `Error` has a new `Field` variant for conversion errors inside a map or list, and `Error::NotFound` holds the full path of the missing field
 - `null` for a required field is reported as an invalid type; it used to be reported as a missing field named after the type
