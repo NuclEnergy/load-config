@@ -1,44 +1,21 @@
 # load-config
 
-A flexible configuration loader for Rust that supports loading typed configs from files and environment variables, with support for special inline directives like `$path` and `$env`.
+[![CI](https://github.com/NuclEnergy/load-config/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/NuclEnergy/load-config/actions/workflows/ci.yml)
+[![crates.io](https://img.shields.io/crates/v/load-config)](https://crates.io/crates/load-config)
+[![docs.rs](https://img.shields.io/docsrs/load-config)](https://docs.rs/load-config)
+[![Rust version](https://img.shields.io/crates/msrv/load-config)](https://github.com/NuclEnergy/load-config/blob/main/Cargo.toml)
+[![License](https://img.shields.io/crates/l/load-config)](https://github.com/NuclEnergy/load-config/blob/main/LICENSE)
 
-`load-config` is designed for configuration composition. You can keep your main config small and reference external files or environment variables directly inside the config tree.
-
-## Features
-
-- Load strongly typed configs with `serde`
-- Load config from:
-  - files
-  - environment variables
-- Resolve inline special directives:
-  - `$path`
-  - `$env`
-  - `$text`
-- Recursive config composition
-- Relative `$path` resolution based on the current file location
-- Supports multiple input formats through feature flags
-
-## Installation
-
-Add this to your `Cargo.toml`:
+Load typed configuration from JSON, JSON5, TOML, YAML, environment variables, or strings. A config file can pull in other files and variables:
 
 ```toml
-[dependencies]
-load-config = "0.2"
-serde = { version = "1", features = ["derive"] }
+# config.toml
+name = "my-app"
+port = { "$env" = "APP_PORT", "$default" = 8080 }
+database = { "$path" = "database.json" }
+services = { "$glob" = "services/*.toml" }
+certificate = { "$text" = "certs/server.pem" }
 ```
-
-If you want to control enabled formats, you can disable default features and opt in explicitly:
-
-```toml
-[dependencies]
-load-config = { version = "0.2", default-features = false, features = ["json", "toml", "yaml"] }
-serde = { version = "1", features = ["derive"] }
-```
-
-## Quick Start
-
-### Load from a file
 
 ```rust
 use load_config::Loader;
@@ -47,343 +24,103 @@ use serde::Deserialize;
 #[derive(Debug, Deserialize)]
 struct Config {
     name: String,
-}
-
-fn main() -> Result<(), load_config::Error> {
-    let config = Loader::load_path::<Config>("examples/config.json")?;
-    println!("{config:?}");
-    Ok(())
-}
-```
-
-If `examples/config.json` contains:
-
-```json
-{
-  "name": "John Doe"
-}
-```
-
-then it will deserialize into:
-
-```rust
-Config {
-    name: "John Doe".into(),
-}
-```
-
-### Load from an environment variable
-
-```rust
-use load_config::Loader;
-use serde::Deserialize;
-
-#[derive(Debug, Deserialize)]
-struct Config {
-    name: String,
-}
-
-fn main() -> Result<(), load_config::Error> {
-    unsafe {
-        std::env::set_var("APP_CONFIG", "{\"name\": \"John Doe\"}");
-    }
-
-    let config = Loader::load_env::<Config>("APP_CONFIG")?;
-    println!("{config:?}");
-    Ok(())
-}
-```
-
-## Special Directives
-
-### `$path`
-
-Use `$path` to replace the current node with the contents of another config file.
-
-Input:
-
-```json
-{
-  "config": {
-    "$path": "config.toml"
-  }
-}
-```
-
-If `config.toml` contains:
-
-```toml
-name = "John Doe"
-```
-
-the final resolved structure becomes:
-
-```json
-{
-  "config": {
-    "name": "John Doe"
-  }
-}
-```
-
-### `$env`
-
-Use `$env` to replace the current node with the contents of an environment variable.
-
-Input:
-
-```json
-{
-  "port": {
-    "$env": "APP_PORT"
-  }
-}
-```
-
-If:
-
-```text
-APP_PORT=3306
-```
-
-then the resolved result can deserialize as:
-
-```json
-{
-  "port": 3306
-}
-```
-
-### `$text`
-
-Use `$text` to replace the current node with the contents of a UTF-8 text file as a string. The file extension does not matter, so it works for `.pem`, `.crt`, `.key`, or files with no extension.
-
-Input:
-
-```json
-{
-  "tls": {
-    "cert": { "$text": "certs/server.pem" },
-    "key": { "$text": "certs/server.key" }
-  }
-}
-```
-
-`cert` and `key` can then deserialize into `String` fields.
-
-- Relative paths are resolved the same way as `$path`
-- The content is kept exactly as it is, including trailing newlines and line endings
-- The content is not parsed: a file containing `3306` stays the string `"3306"`, and directives inside it are not resolved
-- Files that are not valid UTF-8 return an error
-
-### Nested Composition
-
-Special directives can be nested and are resolved recursively.
-
-For example:
-
-```toml
-[database]
-"$path" = "database.json"
-```
-
-If `database.json` contains:
-
-```json
-{
-  "host": "127.0.0.1",
-  "port": 3306,
-  "username": "mysql",
-  "password": "mysql_password",
-  "database": "mysql"
-}
-```
-
-then the `database` field will be replaced by the contents of `database.json`.
-
-The same also works in YAML:
-
-```yaml
-database:
-  $path: "database.json"
-```
-
-Supported file extensions:
-
-- `.yaml`
-- `.yml`
-
-Example:
-
-```yaml
-database:
-  host: 127.0.0.1
-  port: 3306
-  enabled: true
-```
-
-Notes about YAML support:
-
-- YAML mappings are converted into the crate's internal `Value::Dict`
-- YAML sequences are converted into `Value::List`
-- YAML integers, booleans, strings, and floats are supported
-- Relative `$path` references inside YAML files are resolved relative to the YAML file location
-- Complex YAML mapping keys are not supported
-- YAML aliases are not supported
-
-## Public API
-
-The main entry point is `Loader`.
-
-### Typed loading
-
-```rust
-let config = Loader::load_path::<MyConfig>("config.toml")?;
-let config = Loader::load_env::<MyConfig>("APP_CONFIG")?;
-```
-
-### Load into an intermediate value tree
-
-```rust
-let value = Loader::load_value_from_path("config.toml")?;
-let value = Loader::load_value_from_env("APP_CONFIG")?;
-```
-
-### Load a plain text file
-
-```rust
-let pem: String = Loader::load_text("certs/server.pem")?;
-```
-
-### Builder-style entry
-
-```rust
-let loader = Loader::new();
-
-let config = loader.path("config.toml").load::<MyConfig>()?;
-let config = loader.env("APP_CONFIG").load::<MyConfig>()?;
-let pem = loader.text("certs/server.pem").load::<String>()?;
-```
-
-## Supported Formats
-
-The crate currently exposes feature flags for:
-
-- `json`
-- `json5`
-- `toml`
-- `yaml`
-- `preserve_order`
-
-Default features enable all of the above format-related flags.
-
-Format status:
-
-- `json`: implemented
-- `json5`: implemented
-- `toml`: implemented
-- `yaml`: implemented
-
-## Error Handling
-
-Most APIs return:
-
-```rust
-Result<T, load_config::Error>
-```
-
-Common errors include:
-
-- file not found
-- unsupported extension
-- parse failures
-- invalid special directive shape
-- missing environment variables
-- type conversion failures during deserialization
-- unsupported YAML constructs such as complex mapping keys or aliases
-
-## Relative Path Resolution
-
-When using `$path` inside a loaded file, relative paths are resolved relative to the file that contains the directive, not the process working directory.
-
-For example:
-
-- `tests/config.toml` contains `$path = "database.json"`
-- it resolves to `tests/database.json`
-
-The same rule applies to YAML files.
-
-This makes configuration composition predictable and portable.
-
-## Example
-
-Given:
-
-`config.toml`
-
-```toml
-[database]
-"$path" = "database.json"
-```
-
-`database.json`
-
-```json
-{
-  "host": "127.0.0.1",
-  "port": 3306,
-  "username": "mysql",
-  "password": "mysql_password",
-  "database": "mysql"
-}
-```
-
-and:
-
-```rust
-use load_config::Loader;
-use serde::Deserialize;
-
-#[derive(Debug, Deserialize)]
-struct Config {
+    port: u16,
     database: Database,
+    services: Vec<Service>,
+    certificate: String,
 }
 
 #[derive(Debug, Deserialize)]
 struct Database {
     host: String,
-    port: u16,
-    username: String,
-    password: String,
-    database: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct Service {
+    name: String,
 }
 
 fn main() -> Result<(), load_config::Error> {
-    let config = Loader::load_path::<Config>("config.toml")?;
+    let config: Config = Loader::load_path("config.toml")?;
     println!("{config:?}");
     Ok(())
 }
 ```
 
-the `database` field will be loaded from `database.json`.
+## Install
 
-A YAML version of the same config also works:
-
-```yaml
-database:
-  $path: "database.json"
+```toml
+[dependencies]
+load-config = "0.3"
+serde = { version = "1", features = ["derive"] }
 ```
 
-## Feature Notes
+All features are on by default: `json`, `json5`, `toml`, `yaml`, and `preserve_order`, which keeps keys in file order. To choose, set `default-features = false`.
 
-This crate is still evolving. Before publishing broadly, you should verify that the feature flags match the current implementation in your release:
+## Directives
 
-- `json` is implemented
-- `json5` is implemented
-- `toml` is implemented
-- `yaml` is implemented
+| Directive | Is replaced by |
+|---|---|
+| `{ "$path": "database.json" }` | The contents of another config file |
+| `{ "$glob": "services/*.toml" }` | A list with every matching config file |
+| `{ "$env": "APP_PORT" }` | The value of an environment variable |
+| `{ "$text": "server.pem" }` | The exact contents of a UTF-8 file, as a string |
 
-If you are preparing a crates.io release, make sure the README and crate metadata stay in sync with actual functionality.
+Directives work in every format and at any level, including the top level of a file. Loaded files can contain directives too.
+
+- Relative paths start at the file that contains the directive.
+- A directive must be the only field in its object, except for `$default` next to `$env`.
+- Circular references are an error.
+
+### `$env`
+
+- If the variable is not set, `$default` is used. It can be any value, even another directive. Without it, an `Option` field is `None` and any other field is an error. An empty variable counts as set.
+- `String` fields get the exact text. Numeric and boolean fields parse it.
+- Objects, arrays, and quoted strings are parsed as JSON, which needs the `json` feature.
+
+### `$glob`
+
+- `*` is the only wildcard, and only in the file name. Hidden files and directories are skipped.
+- Files are sorted by name as text, so `10.toml` comes before `2.toml`. They are never merged.
+- Matching no files is an error, and so is matching a file that is not a supported format.
+- In YAML, quote a pattern that starts with `*`.
+
+## Loading
+
+```rust
+let config: Config = Loader::load_path("config.toml")?;
+let config: Config = Loader::load_env("APP_CONFIG")?;
+let config: Config = Loader::load_str(r#"name = "my-app""#, Format::Toml)?;
+let certificate: String = Loader::load_text("certs/server.pem")?;
+
+// Without a type, as a tree of values
+let value: Value = Loader::load_value_from_path("config.toml")?;
+
+// Refuse to read files outside a directory
+let config: Config = Loader::new().root("/etc/my-app").path("config.toml").load()?;
+```
+
+Relative paths in code, variables, and strings start at the working directory, or at the root if there is one. The root check follows symlinks. It does not restrict `$env`.
+
+## Conversions
+
+Values that would change silently are errors instead:
+
+- `3306.7` does not load into an integer, but `3306.0` does.
+- An unquoted `1.10` does not load into a `String`, because it would become `"1.1"`. Quote it. Also quote values such as `"007"` in YAML, which drops leading zeros.
+- YAML merge keys (`<<`), multiple documents, complex keys, and aliases that copy more than about 1 MB are not supported.
+
+TOML dates load into a `String` or `toml::value::Datetime`.
+
+## Errors
+
+Conversion errors name the field:
+
+```text
+web.ports[1].port: invalid type for u16: out of range
+```
+
+`Error::Field` and `Error::NotFound` hold this path. Messages leave out the value, which may be a secret, except for unknown enum variants and errors from custom `Deserialize` implementations.
 
 ## License
 

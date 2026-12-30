@@ -1,9 +1,12 @@
 use std::path::Path;
 
-use serde::de::DeserializeOwned;
-use serde_core::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
+use serde_core::de::{Deserialize, DeserializeOwned, Deserializer, MapAccess, SeqAccess, Visitor};
 
-use crate::{Error, map::Map, special::Special};
+use crate::{
+    Error,
+    map::Map,
+    special::{Context, Special},
+};
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub enum Value {
@@ -18,10 +21,16 @@ pub enum Value {
     String(String),
     Dict(Dict),
     List(List),
+    /// A `$env` directive naming a variable that is not set, without a `$default`.
+    /// It loads into an `Option` as `None` and is an error for any other type.
+    UnsetEnv(String),
 }
 
 pub(crate) type List = Vec<Value>;
 pub(crate) type Dict = Map<String, Value>;
+
+/// The `toml` crate hands a datetime to serde as a map with this single key.
+pub(crate) const TOML_DATETIME_KEY: &str = "$__toml_private_datetime";
 
 macro_rules! impl_from {
     ($variant:ident => $($ty:ty),+ $(,)?) => {
@@ -32,24 +41,6 @@ macro_rules! impl_from {
                 }
             }
         )+
-    };
-}
-
-macro_rules! impl_try_from_via {
-    ($target:ty, $via:ty) => {
-        impl TryFrom<Value> for $target {
-            type Error = Error;
-
-            fn try_from(value: Value) -> Result<Self, Self::Error> {
-                let intermediate: $via = value.try_into()?;
-                intermediate.try_into().map_err(|_| {
-                    Error::Message(format!(
-                        "invalid type for {}: out of range",
-                        stringify!($target)
-                    ))
-                })
-            }
-        }
     };
 }
 
@@ -115,7 +106,7 @@ impl std::fmt::Display for Value {
         use std::fmt::Write;
 
         match self {
-            Self::None => write!(f, "None"),
+            Self::None | Self::UnsetEnv(_) => write!(f, "None"),
             Self::Bool(value) => write!(f, "{value}"),
             Self::String(value) => write!(f, "{value}"),
             Self::I64(value) => write!(f, "{value}"),
@@ -150,12 +141,20 @@ impl Value {
     }
 
     pub fn resolve_specials(self, base_dir: Option<&Path>) -> Result<Self, Error> {
+        self.resolve_within(base_dir, &mut Context::default())
+    }
+
+    pub(crate) fn resolve_within(
+        self,
+        base_dir: Option<&Path>,
+        context: &mut Context,
+    ) -> Result<Self, Error> {
         match self {
-            Self::Dict(dict) => Self::resolve_dict_specials(dict, base_dir),
+            Self::Dict(dict) => Self::resolve_dict_specials(dict, base_dir, context),
             Self::List(list) => {
                 let mut resolved = Vec::with_capacity(list.len());
                 for value in list {
-                    resolved.push(value.resolve_specials(base_dir)?);
+                    resolved.push(value.resolve_within(base_dir, context)?);
                 }
                 Ok(Self::List(resolved))
             }
@@ -163,38 +162,93 @@ impl Value {
         }
     }
 
-    fn resolve_dict_specials(dict: Dict, base_dir: Option<&Path>) -> Result<Self, Error> {
-        if dict.len() == 1 {
-            let mut iter = dict.into_iter();
-            let (key, value) = iter.next().expect("dict length checked above");
+    fn resolve_dict_specials(
+        dict: Dict,
+        base_dir: Option<&Path>,
+        context: &mut Context,
+    ) -> Result<Self, Error> {
+        let mut directive = None;
+        let mut default = None;
+        let mut members = Map::default();
 
-            if Special::is_special_key(&key) {
-                let Value::String(raw) = value else {
-                    return Err(Error::Message(format!(
-                        "special member {key} expects a string value"
-                    )));
-                };
+        for (key, value) in dict {
+            if key == "$default" {
+                default = Some(value);
+            } else if directive.is_none() && Special::is_special_key(&key) {
+                directive = Some((key, value));
+            } else {
+                members.insert(key, value);
+            }
+        }
 
-                return match key.as_str() {
-                    "$path" => Special::new_path(&raw).load_value_with_base(base_dir),
-                    "$env" => Special::new_env(&raw).load_value(),
-                    "$text" => Special::new_text(&raw).load_value_with_base(base_dir),
-                    _ => unreachable!("checked by is_special_key"),
-                };
+        let Some((key, value)) = directive else {
+            if default.is_some() {
+                return Err(Error::Message(
+                    "special member $default can only be used with $env".to_string(),
+                ));
             }
 
             let mut resolved = Map::default();
-            resolved.insert(key, value.resolve_specials(base_dir)?);
+            for (key, value) in members {
+                resolved.insert(key, value.resolve_within(base_dir, context)?);
+            }
             return Ok(Self::Dict(resolved));
+        };
+
+        if !members.is_empty() || (default.is_some() && key != "$env") {
+            return Err(Error::Message(format!(
+                "special member {key} cannot be combined with other members"
+            )));
         }
 
-        let mut resolved = Map::default();
-        for (key, value) in dict {
-            resolved.insert(key, value.resolve_specials(base_dir)?);
-        }
+        let Value::String(raw) = value else {
+            return Err(Error::Message(format!(
+                "special member {key} expects a string value"
+            )));
+        };
 
-        Ok(Self::Dict(resolved))
+        let special = match key.as_str() {
+            "$path" => Special::new_path(&raw),
+            "$env" => Special::new_env(&raw),
+            "$text" => Special::new_text(&raw),
+            "$glob" => Special::new_glob(&raw),
+            _ => unreachable!("checked by is_special_key"),
+        };
+
+        match (special.load_value_within(base_dir, context)?, default) {
+            (Self::UnsetEnv(_), Some(default)) => default.resolve_within(base_dir, context),
+            (value, _) => Ok(value),
+        }
     }
+
+    /// Reports a value of the wrong type. Names only its kind, because the value
+    /// itself may be a secret.
+    pub(crate) fn mismatch(&self, expectation: &str) -> Error {
+        let kind = match self {
+            Self::None => "null",
+            Self::Bool(_) => "boolean",
+            Self::I64(_) | Self::I128(_) | Self::U64(_) | Self::U128(_) => "integer",
+            Self::Float(_) => "float",
+            Self::String(_) => "string",
+            Self::Dict(_) => "map",
+            Self::List(_) => "sequence",
+            Self::UnsetEnv(name) => {
+                return Error::Message(format!(
+                    "failed to read environment variable {name}: environment variable not found"
+                ));
+            }
+        };
+
+        Error::Message(format!("{expectation} {kind}"))
+    }
+}
+
+fn parse_text<T: std::str::FromStr>(text: &str, target: &str) -> Result<T, Error> {
+    text.trim().parse().map_err(|_| {
+        Error::Message(format!(
+            "invalid type for {target}: string that is not a valid {target}"
+        ))
+    })
 }
 
 impl<'de> Deserialize<'de> for Value {
@@ -285,6 +339,12 @@ impl<'de> Deserialize<'de> for Value {
                     values.insert(key, value);
                 }
 
+                if values.len() == 1
+                    && let Some(datetime @ Value::String(_)) = values.get_mut(TOML_DATETIME_KEY)
+                {
+                    return Ok(std::mem::take(datetime));
+                }
+
                 Ok(Value::Dict(values))
             }
         }
@@ -304,12 +364,8 @@ impl TryFrom<Value> for bool {
             Value::U64(u64) => Ok(u64 != 0),
             Value::U128(u128) => Ok(u128 != 0),
             Value::Float(f64) => Ok(f64 != 0.0),
-            Value::String(string) => {
-                Err(Error::Message(format!("invalid type for bool: {string}")))
-            }
-            Value::None => Err(Error::NotFound("bool".to_string())),
-            Value::Dict(_) => Err(Error::Message("invalid type for bool: dict".to_string())),
-            Value::List(_) => Err(Error::Message("invalid type for bool: list".to_string())),
+            Value::String(string) => parse_text(&string, "bool"),
+            other => Err(other.mismatch("invalid type for bool:")),
         }
     }
 }
@@ -325,12 +381,12 @@ impl TryFrom<Value> for String {
             Value::I128(i128) => Ok(i128.to_string()),
             Value::U64(u64) => Ok(u64.to_string()),
             Value::U128(u128) => Ok(u128.to_string()),
-            Value::Float(f64) => Ok(f64.to_string()),
-            Value::None => Err(Error::NotFound("string".to_string())),
-            Value::Dict(_) => Err(Error::Message("invalid type for string: map".to_string())),
-            Value::List(_) => Err(Error::Message(
-                "invalid type for string: sequence".to_string(),
+            // The original text is lost: `1.10` would become "1.1".
+            Value::Float(_) => Err(Error::Message(
+                "invalid type for string: decimal number, put it in quotes to keep its exact text"
+                    .to_string(),
             )),
+            other => Err(other.mismatch("invalid type for string:")),
         }
     }
 }
@@ -340,166 +396,13 @@ impl TryFrom<Value> for f64 {
 
     fn try_from(value: Value) -> Result<Self, Self::Error> {
         match value {
-            Value::Bool(bool) => Ok(if bool { 1.0 } else { 0.0 }),
             Value::I64(i64) => Ok(i64 as f64),
             Value::I128(i128) => Ok(i128 as f64),
             Value::U64(u64) => Ok(u64 as f64),
             Value::U128(u128) => Ok(u128 as f64),
             Value::Float(f64) => Ok(f64),
-            Value::String(string) => Err(Error::Message(format!("invalid type for f64: {string}"))),
-            Value::None => Err(Error::NotFound("f64".to_string())),
-            Value::Dict(_) => Err(Error::Message("invalid type for f64: map".to_string())),
-            Value::List(_) => Err(Error::Message("invalid type for f64: sequence".to_string())),
-        }
-    }
-}
-
-impl TryFrom<Value> for i64 {
-    type Error = Error;
-
-    fn try_from(value: Value) -> Result<Self, Self::Error> {
-        match value {
-            Value::Bool(bool) => Ok(i64::from(bool)),
-            Value::I64(i64) => Ok(i64),
-            Value::I128(i128) => i128.try_into().map_err(|_| {
-                Error::Message("invalid type for i64: a signed 64 bit or less integer".to_string())
-            }),
-            Value::U64(u64) => u64.try_into().map_err(|_| {
-                Error::Message("invalid type for i64: a signed 64 bit or less integer".to_string())
-            }),
-            Value::U128(u128) => u128.try_into().map_err(|_| {
-                Error::Message("invalid type for i64: a signed 64 bit or less integer".to_string())
-            }),
-            Value::Float(f64) => {
-                if !f64.is_finite() {
-                    return Err(Error::Message(
-                        "invalid type for i64: non-finite float".to_string(),
-                    ));
-                }
-                let rounded = f64.round();
-                if rounded < i64::MIN as f64 || rounded > i64::MAX as f64 {
-                    return Err(Error::Message(
-                        "invalid type for i64: out of range".to_string(),
-                    ));
-                }
-                Ok(rounded as i64)
-            }
-            Value::String(string) => Err(Error::Message(format!("invalid type for i64: {string}"))),
-            Value::None => Err(Error::NotFound("i64".to_string())),
-            Value::Dict(_) => Err(Error::Message("invalid type for i64: map".to_string())),
-            Value::List(_) => Err(Error::Message("invalid type for i64: sequence".to_string())),
-        }
-    }
-}
-
-impl TryFrom<Value> for i128 {
-    type Error = Error;
-
-    fn try_from(value: Value) -> Result<Self, Self::Error> {
-        match value {
-            Value::Bool(bool) => Ok(i128::from(bool)),
-            Value::I64(i64) => Ok(i64.into()),
-            Value::I128(i128) => Ok(i128),
-            Value::U64(u64) => Ok(u64.into()),
-            Value::U128(u128) => u128.try_into().map_err(|_| {
-                Error::Message("invalid type for i128: an unsigned 128 bit integer".to_string())
-            }),
-            Value::Float(f64) => {
-                if !f64.is_finite() {
-                    return Err(Error::Message(
-                        "invalid type for i128: non-finite float".to_string(),
-                    ));
-                }
-                Ok(f64.round() as i128)
-            }
-            Value::String(string) => {
-                Err(Error::Message(format!("invalid type for i128: {string}")))
-            }
-            Value::None => Err(Error::NotFound("i128".to_string())),
-            Value::Dict(_) => Err(Error::Message("invalid type for i128: map".to_string())),
-            Value::List(_) => Err(Error::Message(
-                "invalid type for i128: sequence".to_string(),
-            )),
-        }
-    }
-}
-
-impl TryFrom<Value> for u64 {
-    type Error = Error;
-
-    fn try_from(value: Value) -> Result<Self, Self::Error> {
-        match value {
-            Value::Bool(bool) => Ok(bool.into()),
-            Value::I64(i64) => i64.try_into().map_err(|_| {
-                Error::Message("invalid type for u64: negative signed integer".to_string())
-            }),
-            Value::I128(i128) => i128.try_into().map_err(|_| {
-                Error::Message(
-                    "invalid type for u64: negative or too large signed integer".to_string(),
-                )
-            }),
-            Value::U64(u64) => Ok(u64),
-            Value::U128(u128) => u128
-                .try_into()
-                .map_err(|_| Error::Message("invalid type for u64: u128".to_string())),
-            Value::Float(f64) => {
-                if !f64.is_finite() {
-                    return Err(Error::Message(
-                        "invalid type for u64: non-finite float".to_string(),
-                    ));
-                }
-                let rounded = f64.round();
-                if rounded < 0.0 || rounded > u64::MAX as f64 {
-                    return Err(Error::Message(
-                        "invalid type for u64: out of range".to_string(),
-                    ));
-                }
-                Ok(rounded as u64)
-            }
-            Value::String(string) => Err(Error::Message(format!("invalid type for u64: {string}"))),
-            Value::None => Err(Error::NotFound("u64".to_string())),
-            Value::Dict(_) => Err(Error::Message("invalid type for u64: map".to_string())),
-            Value::List(_) => Err(Error::Message("invalid type for u64: sequence".to_string())),
-        }
-    }
-}
-
-impl TryFrom<Value> for u128 {
-    type Error = Error;
-
-    fn try_from(value: Value) -> Result<Self, Self::Error> {
-        match value {
-            Value::Bool(bool) => Ok(u128::from(bool)),
-            Value::I64(i64) => i64.try_into().map_err(|_| {
-                Error::Message("invalid type for u128: negative signed integer".to_string())
-            }),
-            Value::I128(i128) => i128.try_into().map_err(|_| {
-                Error::Message("invalid type for u128: negative signed integer".to_string())
-            }),
-            Value::U64(u64) => Ok(u64.into()),
-            Value::U128(u128) => Ok(u128),
-            Value::Float(f64) => {
-                if !f64.is_finite() {
-                    return Err(Error::Message(
-                        "invalid type for u128: non-finite float".to_string(),
-                    ));
-                }
-                let rounded = f64.round();
-                if rounded < 0.0 || rounded > u128::MAX as f64 {
-                    return Err(Error::Message(
-                        "invalid type for u128: out of range".to_string(),
-                    ));
-                }
-                Ok(rounded as u128)
-            }
-            Value::String(string) => {
-                Err(Error::Message(format!("invalid type for u128: {string}")))
-            }
-            Value::None => Err(Error::NotFound("u128".to_string())),
-            Value::Dict(_) => Err(Error::Message("invalid type for u128: map".to_string())),
-            Value::List(_) => Err(Error::Message(
-                "invalid type for u128: sequence".to_string(),
-            )),
+            Value::String(string) => parse_text(&string, "f64"),
+            other => Err(other.mismatch("invalid type for f64:")),
         }
     }
 }
@@ -523,42 +426,66 @@ impl TryFrom<Value> for f32 {
     }
 }
 
-impl TryFrom<Value> for isize {
-    type Error = Error;
+macro_rules! impl_try_from_for_integers {
+    ($($target:ident),+ $(,)?) => {
+        $(
+            impl TryFrom<Value> for $target {
+                type Error = Error;
 
-    fn try_from(value: Value) -> Result<Self, Self::Error> {
-        let int: i128 = value.try_into()?;
-        int.try_into()
-            .map_err(|_| Error::Message("invalid type for isize: out of range".to_string()))
-    }
+                fn try_from(value: Value) -> Result<Self, Self::Error> {
+                    let target = stringify!($target);
+
+                    match value {
+                        Value::I64(int) => int.try_into().ok(),
+                        Value::I128(int) => int.try_into().ok(),
+                        Value::U64(int) => int.try_into().ok(),
+                        Value::U128(int) => int.try_into().ok(),
+                        Value::Float(float) => return whole_number(float, target)?.try_into(),
+                        Value::String(string) => return parse_text(&string, target),
+                        other => {
+                            return Err(other.mismatch(&format!("invalid type for {target}:")));
+                        }
+                    }
+                    .ok_or_else(|| {
+                        Error::Message(format!("invalid type for {target}: out of range"))
+                    })
+                }
+            }
+        )+
+    };
 }
 
-impl TryFrom<Value> for usize {
-    type Error = Error;
+impl_try_from_for_integers!(
+    i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, u128, usize
+);
 
-    fn try_from(value: Value) -> Result<Self, Self::Error> {
-        let int: u128 = value.try_into()?;
-        int.try_into()
-            .map_err(|_| Error::Message("invalid type for usize: out of range".to_string()))
-    }
+/// Converts a float such as `3306.0` to an integer, refusing to round.
+fn whole_number(float: f64, target: &str) -> Result<Value, Error> {
+    let problem = if !float.is_finite() {
+        "non-finite float"
+    } else if float.fract() != 0.0 {
+        "number with a fractional part"
+    } else if float < i128::MIN as f64 || float >= u128::MAX as f64 {
+        "out of range"
+    } else if float < 0.0 {
+        return Ok(Value::I128(float as i128));
+    } else {
+        return Ok(Value::U128(float as u128));
+    };
+
+    Err(Error::Message(format!(
+        "invalid type for {target}: {problem}"
+    )))
 }
-
-impl_try_from_via!(i8, i64);
-impl_try_from_via!(i16, i64);
-impl_try_from_via!(i32, i64);
-impl_try_from_via!(u8, u64);
-impl_try_from_via!(u16, u64);
-impl_try_from_via!(u32, u64);
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
-
     use super::*;
 
+    #[cfg(feature = "json")]
     #[test]
     fn deserialize_value_keeps_plain_map_before_resolution() {
-        let json = json!({
+        let json = serde_json::json!({
             "config": {
                 "$path": "tests/database.json"
             }
@@ -590,6 +517,7 @@ mod tests {
         assert!(msg.contains("special member $path expects a string value"));
     }
 
+    #[cfg(feature = "json")]
     #[test]
     fn resolve_specials_recursively_resolves_special_path() {
         let value = Value::Dict(Map::from([(

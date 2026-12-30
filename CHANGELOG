@@ -1,5 +1,53 @@
 # Changelog
 
+## [0.3.0] - 2026-12-30
+
+### Added
+
+- `$glob` special directive that loads every matching file into a list, sorted by file name
+- `Loader::root` refuses to read files outside a directory
+- `Loader::load_str`, `Loader::load_value_from_str` and `Loader::str` load a string in a given `Format`
+- `$default` next to `$env` provides a value for when the variable is not set
+- `Value` is now exported, so the result of `load_value_*` can be named and matched on
+- Conversion errors name the field, as in `web.ports[1].port: invalid type for u16: out of range`
+- Map keys can be numbers, booleans, enums, and newtypes
+- `#[serde(other)]` enum variants work
+
+### Changed
+
+- `$glob` and `$default` are now reserved keys
+- `Loader` is no longer a unit struct and no longer `Copy`. Create it with `Loader::new()`
+- An unset `$env` variable loads into an `Option` as `None`. For other types it is still an error, which now also names the field
+- `$path`, `$glob`, `$env` or `$text` next to other fields in the same object is now an error; it used to be silently ignored
+- `Error` has a new `Field` variant for conversion errors inside a map or list, and `Error::NotFound` holds the full path of the missing field
+- `null` for a required field is reported as an invalid type; it used to be reported as a missing field named after the type
+- TOML dates and times are strings in `Value`. They used to be a map with an internal key. `toml::value::Datetime` fields still work, except inside `#[serde(flatten)]` and untagged fields
+- Numbers with a fractional part are no longer rounded into integer fields: `3306.7` is an error, `3306.0` is still `3306`
+- Numbers too large for an integer field are always an error; some used to be clamped to the largest value
+- YAML files with several documents, merge keys (`<<`), or a value that does not match its tag are errors. The extra documents and the value used to be dropped, and `<<` was loaded as an ordinary field
+- A YAML file whose aliases copy more than about 1 MB of data is an error; a file of 330 bytes used to be able to take gigabytes of memory
+- `true` and `false` no longer load into numeric fields
+- A list with more elements than the tuple or array it loads into is an error; the extra elements used to be dropped
+- An unquoted decimal number no longer loads into a string field: `version = 1.10` used to become `"1.1"`. Put it in quotes
+- An environment variable holding a decimal number, such as `1.10` or `1e10`, is a string in `Value`. Plain numeric fields still parse it, but `#[serde(flatten)]` and untagged fields see a string
+- Integer fields no longer accept environment variables written as `3306.0` or `1e3`
+- Strings that contain a number or boolean can be loaded into numeric and boolean fields
+
+### Removed
+
+- `Error::Frozen` and the `serde::ser::Error` implementation of `Error`, which were never used
+- The direct dependency on `serde` and its derive macro; `serde_core` is enough
+
+### Fixed
+
+- TOML dates and times can be loaded into string fields
+- YAML integers above `i64::MAX` keep their exact value, and `.inf` and `.nan` load
+- Circular `$path` and `$env` references return an error instead of overflowing the stack
+- String fields receive the exact text of an environment variable; `1.10` used to become `1.1`
+- Environment variables with characters such as full-width spaces or joined emoji no longer fail to load
+- Type errors, TOML syntax errors, and non-UTF-8 environment variable errors no longer print the configuration value, which may be a secret
+- `Loader::path`, `Loader::env` and `Loader::text` accept string literals, as the README shows
+
 ## [0.2.0] - 2026-11-09
 
 ### Added

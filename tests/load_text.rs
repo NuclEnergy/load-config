@@ -1,26 +1,8 @@
 use std::path::PathBuf;
 
 use load_config::Loader;
-use serde::Deserialize;
 
 const PEM_PATH: &str = "tests/text/nested/certs/server.pem";
-
-#[derive(Debug, Deserialize)]
-struct Config {
-    service: Service,
-    port_text: String,
-    directive_text: String,
-}
-
-#[derive(Debug, Deserialize)]
-struct Service {
-    tls: Tls,
-}
-
-#[derive(Debug, Deserialize)]
-struct Tls {
-    cert: String,
-}
 
 fn temp_file(name: &str, content: &[u8]) -> PathBuf {
     let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
@@ -28,25 +10,50 @@ fn temp_file(name: &str, content: &[u8]) -> PathBuf {
     path
 }
 
-#[test]
-fn text_directive_resolves_relative_to_containing_file() {
-    let config = Loader::load_path::<Config>("tests/text/root.json").unwrap();
+#[cfg(all(feature = "json", feature = "yaml"))]
+mod directive {
+    use load_config::Loader;
+    use serde::Deserialize;
 
-    assert_eq!(
-        config.service.tls.cert,
-        std::fs::read_to_string(PEM_PATH).unwrap()
-    );
-}
+    use super::PEM_PATH;
 
-#[test]
-fn text_content_is_not_parsed() {
-    let config = Loader::load_path::<Config>("tests/text/root.json").unwrap();
+    #[derive(Debug, Deserialize)]
+    struct Config {
+        service: Service,
+        port_text: String,
+        directive_text: String,
+    }
 
-    assert_eq!(config.port_text.trim_end(), "3306");
-    assert_eq!(
-        config.directive_text.trim_end(),
-        r#"{"$path":"does-not-exist.json"}"#
-    );
+    #[derive(Debug, Deserialize)]
+    struct Service {
+        tls: Tls,
+    }
+
+    #[derive(Debug, Deserialize)]
+    struct Tls {
+        cert: String,
+    }
+
+    #[test]
+    fn text_directive_resolves_relative_to_containing_file() {
+        let config = Loader::load_path::<Config>("tests/text/root.json").unwrap();
+
+        assert_eq!(
+            config.service.tls.cert,
+            std::fs::read_to_string(PEM_PATH).unwrap()
+        );
+    }
+
+    #[test]
+    fn text_content_is_not_parsed() {
+        let config = Loader::load_path::<Config>("tests/text/root.json").unwrap();
+
+        assert_eq!(config.port_text.trim_end(), "3306");
+        assert_eq!(
+            config.directive_text.trim_end(),
+            r#"{"$path":"does-not-exist.json"}"#
+        );
+    }
 }
 
 #[test]
@@ -89,6 +96,7 @@ fn text_missing_file_returns_error() {
     );
 }
 
+#[cfg(feature = "json")]
 #[test]
 fn text_directive_non_string_returns_error() {
     let msg = Loader::load_value_from_path("tests/text/non_string.json")

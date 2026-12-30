@@ -1,17 +1,79 @@
-use std::path::{Path, PathBuf};
+use std::{
+    env::VarError,
+    path::{Path, PathBuf},
+};
 
-use serde::{Deserialize, Serialize};
+use crate::{Error, format::Format, value::Value};
 
-use crate::{Error, map::Map, value::Value};
+/// State shared by everything read during one load.
+#[derive(Default)]
+pub(crate) struct Context {
+    /// Names of the files and environment variables being loaded, outermost first.
+    chain: Vec<String>,
+    root: Option<Root>,
+}
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Root {
+    dir: PathBuf,
+    canonical: PathBuf,
+}
+
+impl Context {
+    pub(crate) fn with_root(dir: &Path) -> Result<Self, Error> {
+        let canonical = std::fs::canonicalize(dir).map_err(|err| {
+            Error::Message(format!(
+                "failed to read root directory {}: {err}",
+                dir.display()
+            ))
+        })?;
+
+        Ok(Self {
+            chain: Vec::new(),
+            root: Some(Root {
+                dir: dir.to_path_buf(),
+                canonical,
+            }),
+        })
+    }
+
+    /// `base_dir` is the directory of the file that contains the path, if any.
+    fn resolve_path(&self, path: &Path, base_dir: Option<&Path>) -> PathBuf {
+        let root_dir = self.root.as_ref().map(|root| root.dir.as_path());
+
+        // Joining an absolute path replaces the base.
+        match base_dir.or(root_dir) {
+            Some(base_dir) => base_dir.join(path),
+            None => path.to_path_buf(),
+        }
+    }
+
+    /// Returns the path to read from, after checking that it is inside the root directory.
+    fn authorize(&self, path: &Path) -> Result<PathBuf, Error> {
+        let Some(root) = &self.root else {
+            return Ok(path.to_path_buf());
+        };
+
+        // Symlinks are followed first, so a link cannot lead outside. A missing file
+        // gets the same error, to not reveal which files exist outside.
+        std::fs::canonicalize(path)
+            .ok()
+            .filter(|canonical| canonical.starts_with(&root.canonical))
+            .ok_or_else(|| {
+                Error::Message(format!(
+                    "failed to read {}: not found inside the root directory {}",
+                    path.display(),
+                    root.dir.display()
+                ))
+            })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Special<'a> {
-    #[serde(rename = "$path")]
     Path(&'a Path),
-    #[serde(rename = "$env")]
     Env(&'a str),
-    #[serde(rename = "$text")]
     Text(&'a Path),
+    Glob(&'a Path),
 }
 
 impl<'a> Special<'a> {
@@ -23,245 +85,243 @@ impl<'a> Special<'a> {
         Self::Text(Path::new(path))
     }
 
+    pub(crate) fn new_glob(pattern: &'a str) -> Self {
+        Self::Glob(Path::new(pattern))
+    }
+
     pub(crate) fn new_env(env: &'a str) -> Self {
         Self::Env(env)
     }
 
     pub(crate) fn is_special_key(key: &str) -> bool {
-        matches!(key, "$path" | "$env" | "$text")
+        matches!(key, "$path" | "$env" | "$text" | "$glob")
     }
 
-    pub(crate) fn load_value(&self) -> Result<Value, Error> {
-        self.load_value_with_base(None)
-    }
-
-    pub(crate) fn load_value_with_base(&self, base_dir: Option<&Path>) -> Result<Value, Error> {
+    pub(crate) fn load_value_within(
+        &self,
+        base_dir: Option<&Path>,
+        context: &mut Context,
+    ) -> Result<Value, Error> {
         match self {
-            Self::Path(path) => load_value_from_path(path, base_dir),
-            Self::Env(name) => load_value_from_env(name),
-            Self::Text(path) => load_text_from_path(path, base_dir),
+            Self::Path(path) => {
+                load_value_from_path(&context.resolve_path(path, base_dir), context)
+            }
+            Self::Env(name) => load_value_from_env(name, context),
+            // Text content is a leaf: it is neither parsed nor scanned for directives.
+            Self::Text(path) => {
+                read_file(&context.resolve_path(path, base_dir), context).map(Value::String)
+            }
+            Self::Glob(pattern) => load_values_from_glob(pattern, base_dir, context),
         }
     }
 }
 
-fn load_value_from_env(name: &str) -> Result<Value, Error> {
-    let value = std::env::var(name).map_err(|err| {
-        Error::Message(format!("failed to read environment variable {name}: {err}"))
-    })?;
+fn load_value_from_env(name: &str, context: &mut Context) -> Result<Value, Error> {
+    let value = match std::env::var(name) {
+        Ok(value) => value,
+        // Whether this is an error depends on `$default` and on the type of the field.
+        Err(VarError::NotPresent) => return Ok(Value::UnsetEnv(name.to_owned())),
+        // The error's own message prints the value, which may be a secret.
+        Err(VarError::NotUnicode(_)) => {
+            return Err(Error::Message(format!(
+                "failed to read environment variable {name}: value is not valid UTF-8"
+            )));
+        }
+    };
 
-    parse_string_like_value(&value)?.resolve_specials(None)
+    resolve_source(
+        parse_string_like_value(&value),
+        None,
+        format!("$env {name}"),
+        context,
+    )
 }
 
-/// Text content is a leaf: it is neither parsed nor scanned for directives.
-fn load_text_from_path(path: &Path, base_dir: Option<&Path>) -> Result<Value, Error> {
-    let (_, content) = read_file(path, base_dir)?;
-    Ok(Value::String(content))
+/// Resolves the directives inside a loaded source, rejecting a source that is
+/// already being loaded further up the chain.
+fn resolve_source(
+    value: Value,
+    base_dir: Option<&Path>,
+    source: String,
+    context: &mut Context,
+) -> Result<Value, Error> {
+    if let Some(start) = context.chain.iter().position(|active| *active == source) {
+        return Err(Error::Message(format!(
+            "circular reference: {} -> {source}",
+            context.chain[start..].join(" -> ")
+        )));
+    }
+
+    context.chain.push(source);
+    let resolved = value.resolve_within(base_dir, context)?;
+    context.chain.pop();
+
+    Ok(resolved)
 }
 
-fn read_file(path: &Path, base_dir: Option<&Path>) -> Result<(PathBuf, String), Error> {
-    let resolved = resolve_path(path, base_dir);
-    let content = std::fs::read_to_string(&resolved)
-        .map_err(|err| Error::Message(format!("failed to read {}: {err}", resolved.display())))?;
+/// Loads every matching file as `$path` would, ordered by file name so that the
+/// result does not depend on the platform's directory order.
+fn load_values_from_glob(
+    pattern: &Path,
+    base_dir: Option<&Path>,
+    context: &mut Context,
+) -> Result<Value, Error> {
+    let name_pattern = pattern.file_name().unwrap_or_default().to_string_lossy();
+    let in_directory = pattern
+        .parent()
+        .is_some_and(|dir| dir.to_string_lossy().contains('*'));
 
-    Ok((resolved, content))
+    if in_directory || name_pattern.contains("**") {
+        return Err(Error::Message(format!(
+            "invalid $glob pattern {}: only * in the file name is supported",
+            pattern.display()
+        )));
+    }
+
+    let resolved = context.resolve_path(pattern, base_dir);
+    let dir = match resolved.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => Path::new("."),
+    };
+    let read_error =
+        |err| Error::Message(format!("failed to read directory {}: {err}", dir.display()));
+
+    let mut names = Vec::new();
+    for entry in std::fs::read_dir(context.authorize(dir)?).map_err(read_error)? {
+        let name = entry.map_err(read_error)?.file_name();
+        let text = name.to_string_lossy();
+        let is_hidden = text.starts_with('.') && !name_pattern.starts_with('.');
+
+        // Only directories are skipped: a broken symlink should fail to load, not vanish.
+        if !is_hidden && matches_wildcard(&name_pattern, &text) && !dir.join(&name).is_dir() {
+            names.push(name);
+        }
+    }
+
+    if names.is_empty() {
+        return Err(Error::Message(format!(
+            "no files match {}",
+            resolved.display()
+        )));
+    }
+
+    names.sort();
+    names
+        .iter()
+        .map(|name| load_value_from_path(&dir.join(name), context))
+        .collect::<Result<Vec<_>, _>>()
+        .map(Value::List)
 }
 
-fn load_value_from_path(path: &Path, base_dir: Option<&Path>) -> Result<Value, Error> {
-    let (resolved, content) = read_file(path, base_dir)?;
+/// Matches `name` against a pattern in which `*` stands for any run of characters.
+fn matches_wildcard(pattern: &str, name: &str) -> bool {
+    let Some((prefix, rest)) = pattern.split_once('*') else {
+        return pattern == name;
+    };
+    let (middle, suffix) = rest.rsplit_once('*').unwrap_or(("", rest));
 
-    let ext = resolved
+    let Some(mut remaining) = name
+        .strip_prefix(prefix)
+        .and_then(|name| name.strip_suffix(suffix))
+    else {
+        return false;
+    };
+
+    for part in middle.split('*') {
+        let Some(start) = remaining.find(part) else {
+            return false;
+        };
+        remaining = &remaining[start + part.len()..];
+    }
+
+    true
+}
+
+fn read_file(path: &Path, context: &Context) -> Result<String, Error> {
+    std::fs::read_to_string(context.authorize(path)?)
+        .map_err(|err| Error::Message(format!("failed to read {}: {err}", path.display())))
+}
+
+fn load_value_from_path(path: &Path, context: &mut Context) -> Result<Value, Error> {
+    let content = read_file(path, context)?;
+
+    let ext = path
         .extension()
         .and_then(|ext| ext.to_str())
         .map(str::to_ascii_lowercase);
 
-    let current_base_dir = resolved.parent();
-
-    let value: Value = match ext.as_deref() {
-        Some("json") => {
-            #[cfg(feature = "json")]
-            {
-                serde_json::from_str::<Value>(&content).map_err(|err| {
-                    Error::Message(format!(
-                        "failed to parse JSON from {}: {err}",
-                        resolved.display()
-                    ))
-                })?
-            }
-            #[cfg(not(feature = "json"))]
-            {
-                return Err(Error::Message(format!(
-                    "JSON support is not enabled, cannot load {}",
-                    resolved.display()
-                )));
-            }
-        }
-        Some("json5") => {
-            #[cfg(feature = "json5")]
-            {
-                json5::from_str::<Value>(&content).map_err(|err| {
-                    Error::Message(format!(
-                        "failed to parse JSON5 from {}: {err}",
-                        resolved.display()
-                    ))
-                })?
-            }
-            #[cfg(not(feature = "json5"))]
-            {
-                return Err(Error::Message(format!(
-                    "JSON5 support is not enabled, cannot load {}",
-                    resolved.display()
-                )));
-            }
-        }
-        Some("toml") => {
-            #[cfg(feature = "toml")]
-            {
-                toml::from_str::<Value>(&content).map_err(|err| {
-                    Error::Message(format!(
-                        "failed to parse TOML from {}: {err}",
-                        resolved.display()
-                    ))
-                })?
-            }
-            #[cfg(not(feature = "toml"))]
-            {
-                return Err(Error::Message(format!(
-                    "TOML support is not enabled, cannot load {}",
-                    resolved.display()
-                )));
-            }
-        }
-        Some("yaml") | Some("yml") => {
-            #[cfg(feature = "yaml")]
-            {
-                load_yaml_value(&content, &resolved)?
-            }
-            #[cfg(not(feature = "yaml"))]
-            {
-                return Err(Error::Message(format!(
-                    "YAML loading is not enabled, cannot load {}",
-                    resolved.display()
-                )));
-            }
-        }
-        Some(ext) => {
-            return Err(Error::Message(format!(
-                "unsupported file extension .{ext} for {}; use $text to load it as plain text",
-                resolved.display()
-            )));
-        }
-        None => {
-            return Err(Error::Message(format!(
-                "cannot determine file format for {}; use $text to load it as plain text",
-                resolved.display()
-            )));
-        }
+    let Some(ext) = ext else {
+        return Err(Error::Message(format!(
+            "cannot determine file format for {}; use $text to load it as plain text",
+            path.display()
+        )));
     };
+    let Some(format) = Format::from_extension(&ext) else {
+        return Err(Error::Message(format!(
+            "unsupported file extension .{ext} for {}; use $text to load it as plain text",
+            path.display()
+        )));
+    };
+    let value = format.parse(&content, &path.display().to_string())?;
 
-    value.resolve_specials(current_base_dir)
+    // The same file can be reached through different relative paths or symlinks.
+    let source = std::fs::canonicalize(path)
+        .unwrap_or_else(|_| path.to_path_buf())
+        .display()
+        .to_string();
+
+    resolve_source(value, path.parent(), source, context)
 }
 
-fn resolve_path(path: &Path, base_dir: Option<&Path>) -> PathBuf {
-    if path.is_absolute() {
-        path.to_path_buf()
-    } else if let Some(base_dir) = base_dir {
-        base_dir.join(path)
-    } else {
-        path.to_path_buf()
-    }
-}
-
+/// Parses JSON, falling back to the verbatim text.
+///
+/// Decimal numbers such as `1.10` or `1e10` also stay text, because they may be a
+/// version or a password. So does an integer or boolean surrounded by whitespace.
+/// Numeric and boolean fields parse the text on demand.
 #[cfg(feature = "json")]
-fn parse_string_like_value(value: &str) -> Result<Value, Error> {
-    if let Ok(parsed) = serde_json::from_str::<Value>(value) {
-        return Ok(parsed);
+fn parse_string_like_value(value: &str) -> Value {
+    match serde_json::from_str::<Value>(value) {
+        Ok(parsed @ (Value::None | Value::String(_) | Value::Dict(_) | Value::List(_))) => parsed,
+        Ok(scalar) if !matches!(scalar, Value::Float(_)) && scalar.to_string() == value => scalar,
+        _ => Value::String(value.to_owned()),
     }
-
-    let quoted = format!("{value:?}");
-    serde_json::from_str::<Value>(&quoted)
-        .map_err(|err| Error::Message(format!("failed to deserialize special value: {err}")))
 }
 
 /// Without JSON support an environment variable can only be taken verbatim.
 #[cfg(not(feature = "json"))]
-fn parse_string_like_value(value: &str) -> Result<Value, Error> {
-    Ok(Value::String(value.to_owned()))
+fn parse_string_like_value(value: &str) -> Value {
+    Value::String(value.to_owned())
 }
 
-#[cfg(feature = "yaml")]
-fn load_yaml_value(content: &str, path: &Path) -> Result<Value, Error> {
-    let docs = yaml_rust2::YamlLoader::load_from_str(content).map_err(|err| {
-        Error::Message(format!(
-            "failed to parse YAML from {}: {err}",
-            path.display()
-        ))
-    })?;
+#[cfg(test)]
+mod tests {
+    use super::matches_wildcard;
 
-    let Some(doc) = docs.into_iter().next() else {
-        return Ok(Value::None);
-    };
-
-    yaml_to_value(doc).map_err(|err| {
-        Error::Message(format!(
-            "failed to convert YAML from {}: {err}",
-            path.display()
-        ))
-    })
-}
-
-#[cfg(feature = "yaml")]
-fn yaml_to_value(yaml: yaml_rust2::Yaml) -> Result<Value, String> {
-    match yaml {
-        yaml_rust2::Yaml::Null | yaml_rust2::Yaml::BadValue => Ok(Value::None),
-        yaml_rust2::Yaml::Boolean(value) => Ok(Value::Bool(value)),
-        yaml_rust2::Yaml::Integer(value) => {
-            if value >= 0 {
-                Ok(Value::U64(value as u64))
-            } else {
-                Ok(Value::I64(value))
-            }
-        }
-        yaml_rust2::Yaml::Real(value) => {
-            let parsed = value
-                .parse::<f64>()
-                .map_err(|err| format!("invalid YAML float {value:?}: {err}"))?;
-            Ok(Value::Float(parsed))
-        }
-        yaml_rust2::Yaml::String(value) => Ok(Value::String(value)),
-        yaml_rust2::Yaml::Array(values) => values
-            .into_iter()
-            .map(yaml_to_value)
-            .collect::<Result<Vec<_>, _>>()
-            .map(Value::List),
-        yaml_rust2::Yaml::Hash(map) => {
-            let mut values = Map::default();
-
-            for (key, value) in map {
-                let key = yaml_key_to_string(key)?;
-                let value = yaml_to_value(value)?;
-                values.insert(key, value);
-            }
-
-            Ok(Value::Dict(values))
-        }
-        yaml_rust2::Yaml::Alias(alias) => Err(format!("YAML alias {alias} is not supported")),
-    }
-}
-
-#[cfg(feature = "yaml")]
-fn yaml_key_to_string(key: yaml_rust2::Yaml) -> Result<String, String> {
-    match key {
-        yaml_rust2::Yaml::String(value) => Ok(value),
-        yaml_rust2::Yaml::Integer(value) => Ok(value.to_string()),
-        yaml_rust2::Yaml::Real(value) => Ok(value),
-        yaml_rust2::Yaml::Boolean(value) => Ok(value.to_string()),
-        yaml_rust2::Yaml::Null => Ok("null".to_string()),
-        yaml_rust2::Yaml::BadValue => Err("invalid YAML mapping key".to_string()),
-        yaml_rust2::Yaml::Alias(alias) => Err(format!(
-            "YAML alias {alias} is not supported as a mapping key"
-        )),
-        yaml_rust2::Yaml::Array(_) | yaml_rust2::Yaml::Hash(_) => {
-            Err("complex YAML mapping keys are not supported".to_string())
+    #[test]
+    fn wildcard_matching() {
+        for (pattern, name, expected) in [
+            ("*", "a.toml", true),
+            ("*.toml", "a.toml", true),
+            ("*.toml", ".toml", true),
+            ("*.toml", "a.toml.bak", false),
+            ("a*", "a", true),
+            ("a*a", "a", false),
+            ("a*a", "aa", true),
+            ("svc-*.json", "svc-orders.json", true),
+            ("svc-*.json", "orders.json", false),
+            ("*-api-*.json", "orders-api-v1.json", true),
+            ("*-api-*.json", "orders-api.json", false),
+            ("a*b*c*d", "a1b2c3d", true),
+            ("a*b*c*d", "a1c2b3d", false),
+            ("*配置*", "数据库配置.toml", true),
+            ("a.toml", "a.toml", true),
+            ("a.toml", "b.toml", false),
+        ] {
+            assert_eq!(
+                matches_wildcard(pattern, name),
+                expected,
+                "{pattern} {name}"
+            );
         }
     }
 }

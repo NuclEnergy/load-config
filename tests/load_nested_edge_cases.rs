@@ -1,3 +1,6 @@
+// The fixtures refer to each other across formats.
+#![cfg(all(feature = "json", feature = "toml", feature = "yaml"))]
+
 use load_config::Loader;
 use serde::Deserialize;
 
