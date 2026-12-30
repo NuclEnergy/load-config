@@ -15,6 +15,8 @@ pub enum Special<'a> {
     Env(&'a str),
     #[serde(rename = "$text")]
     Text(&'a Path),
+    #[serde(rename = "$glob")]
+    Glob(&'a Path),
 }
 
 impl<'a> Special<'a> {
@@ -26,12 +28,16 @@ impl<'a> Special<'a> {
         Self::Text(Path::new(path))
     }
 
+    pub(crate) fn new_glob(pattern: &'a str) -> Self {
+        Self::Glob(Path::new(pattern))
+    }
+
     pub(crate) fn new_env(env: &'a str) -> Self {
         Self::Env(env)
     }
 
     pub(crate) fn is_special_key(key: &str) -> bool {
-        matches!(key, "$path" | "$env" | "$text")
+        matches!(key, "$path" | "$env" | "$text" | "$glob")
     }
 
     pub(crate) fn load_value(&self) -> Result<Value, Error> {
@@ -48,6 +54,7 @@ impl<'a> Special<'a> {
             Self::Path(path) => load_value_from_path(path, base_dir, chain),
             Self::Env(name) => load_value_from_env(name, chain),
             Self::Text(path) => load_text_from_path(path, base_dir),
+            Self::Glob(pattern) => load_values_from_glob(pattern, base_dir, chain),
         }
     }
 }
@@ -98,6 +105,84 @@ fn resolve_source(
 fn load_text_from_path(path: &Path, base_dir: Option<&Path>) -> Result<Value, Error> {
     let (_, content) = read_file(path, base_dir)?;
     Ok(Value::String(content))
+}
+
+/// Loads every matching file as `$path` would, ordered by file name so that the
+/// result does not depend on the platform's directory order.
+fn load_values_from_glob(
+    pattern: &Path,
+    base_dir: Option<&Path>,
+    chain: &mut Vec<String>,
+) -> Result<Value, Error> {
+    let name_pattern = pattern.file_name().unwrap_or_default().to_string_lossy();
+    let in_directory = pattern
+        .parent()
+        .is_some_and(|dir| dir.to_string_lossy().contains('*'));
+
+    if in_directory || name_pattern.contains("**") {
+        return Err(Error::Message(format!(
+            "invalid $glob pattern {}: only * in the file name is supported",
+            pattern.display()
+        )));
+    }
+
+    let resolved = resolve_path(pattern, base_dir);
+    let dir = match resolved.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => Path::new("."),
+    };
+    let read_error =
+        |err| Error::Message(format!("failed to read directory {}: {err}", dir.display()));
+
+    let mut names = Vec::new();
+    for entry in std::fs::read_dir(dir).map_err(read_error)? {
+        let name = entry.map_err(read_error)?.file_name();
+        let text = name.to_string_lossy();
+        let is_hidden = text.starts_with('.') && !name_pattern.starts_with('.');
+
+        // Only directories are skipped: a broken symlink should fail to load, not vanish.
+        if !is_hidden && matches_wildcard(&name_pattern, &text) && !dir.join(&name).is_dir() {
+            names.push(name);
+        }
+    }
+
+    if names.is_empty() {
+        return Err(Error::Message(format!(
+            "no files match {}",
+            resolved.display()
+        )));
+    }
+
+    names.sort();
+    names
+        .iter()
+        .map(|name| load_value_from_path(&dir.join(name), None, chain))
+        .collect::<Result<Vec<_>, _>>()
+        .map(Value::List)
+}
+
+/// Matches `name` against a pattern in which `*` stands for any run of characters.
+fn matches_wildcard(pattern: &str, name: &str) -> bool {
+    let Some((prefix, rest)) = pattern.split_once('*') else {
+        return pattern == name;
+    };
+    let (middle, suffix) = rest.rsplit_once('*').unwrap_or(("", rest));
+
+    let Some(mut remaining) = name
+        .strip_prefix(prefix)
+        .and_then(|name| name.strip_suffix(suffix))
+    else {
+        return false;
+    };
+
+    for part in middle.split('*') {
+        let Some(start) = remaining.find(part) else {
+            return false;
+        };
+        remaining = &remaining[start + part.len()..];
+    }
+
+    true
 }
 
 fn read_file(path: &Path, base_dir: Option<&Path>) -> Result<(PathBuf, String), Error> {
@@ -333,6 +418,39 @@ fn yaml_key_to_string(key: yaml_rust2::Yaml) -> Result<String, String> {
         )),
         yaml_rust2::Yaml::Array(_) | yaml_rust2::Yaml::Hash(_) => {
             Err("complex YAML mapping keys are not supported".to_string())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::matches_wildcard;
+
+    #[test]
+    fn wildcard_matching() {
+        for (pattern, name, expected) in [
+            ("*", "a.toml", true),
+            ("*.toml", "a.toml", true),
+            ("*.toml", ".toml", true),
+            ("*.toml", "a.toml.bak", false),
+            ("a*", "a", true),
+            ("a*a", "a", false),
+            ("a*a", "aa", true),
+            ("svc-*.json", "svc-orders.json", true),
+            ("svc-*.json", "orders.json", false),
+            ("*-api-*.json", "orders-api-v1.json", true),
+            ("*-api-*.json", "orders-api.json", false),
+            ("a*b*c*d", "a1b2c3d", true),
+            ("a*b*c*d", "a1c2b3d", false),
+            ("*配置*", "数据库配置.toml", true),
+            ("a.toml", "a.toml", true),
+            ("a.toml", "b.toml", false),
+        ] {
+            assert_eq!(
+                matches_wildcard(pattern, name),
+                expected,
+                "{pattern} {name}"
+            );
         }
     }
 }

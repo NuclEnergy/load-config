@@ -201,6 +201,7 @@ impl Value {
                 "$path" => Special::new_path(&raw),
                 "$env" => Special::new_env(&raw),
                 "$text" => Special::new_text(&raw),
+                "$glob" => Special::new_glob(&raw),
                 _ => unreachable!("checked by is_special_key"),
             };
             return special.load_value_within(base_dir, chain);

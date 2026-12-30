@@ -1,12 +1,13 @@
 #![cfg(feature = "json")]
 
-use std::path::PathBuf;
+use std::{collections::HashMap, path::PathBuf};
 
 use load_config::{Loader, Value};
 
 /// Writes files into a directory of their own and returns the directory.
 fn write_files(dir: &str, files: &[(&str, &str)]) -> PathBuf {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(dir);
+    let _ = std::fs::remove_dir_all(&dir);
     for (name, content) in files {
         let path = dir.join(name);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -92,7 +93,7 @@ fn same_file_can_be_used_twice_without_being_circular() {
 
 #[test]
 fn directive_with_siblings_is_rejected() {
-    for directive in ["$path", "$env", "$text"] {
+    for directive in ["$path", "$env", "$text", "$glob"] {
         for (name, content) in [
             (
                 "first",
@@ -120,4 +121,156 @@ fn builder_accepts_string_literals() {
     assert!(loader.path("tests/database.json").load_value().is_ok());
     assert!(loader.text("tests/database.json").load::<String>().is_ok());
     assert!(loader.env("LOAD_CONFIG_TEST_UNSET").load_value().is_err());
+}
+
+#[test]
+fn glob_loads_matching_files_sorted_by_name() {
+    let dir = write_files(
+        "glob_sorted",
+        &[
+            ("root.json", r#"{"services": {"$glob": "services/*.json"}}"#),
+            ("services/b.json", r#""b""#),
+            ("services/2.json", r#""2""#),
+            ("services/a.json", r#""a""#),
+            ("services/10.json", r#""10""#),
+            ("services/.hidden.json", "not json"),
+            ("services/a.json.bak", "not json"),
+            ("services/directory.json/c.json", "not json"),
+        ],
+    );
+
+    let config: HashMap<String, Vec<String>> = Loader::load_path(dir.join("root.json")).unwrap();
+
+    assert_eq!(config["services"], ["10", "2", "a", "b"]);
+}
+
+#[test]
+fn glob_at_the_top_level_makes_the_file_a_list() {
+    let dir = write_files(
+        "glob_root",
+        &[
+            ("root.json", r#"{"$glob": "items/*.json"}"#),
+            ("items/a.json", "1"),
+            ("items/b.json", "2"),
+        ],
+    );
+
+    let items: Vec<u8> = Loader::load_path(dir.join("root.json")).unwrap();
+
+    assert_eq!(items, [1, 2]);
+}
+
+#[test]
+fn directives_in_globbed_files_are_relative_to_those_files() {
+    let dir = write_files(
+        "glob_nested",
+        &[
+            ("root.json", r#"{"$glob": "items/*.json"}"#),
+            ("items/a.json", r#"{"$path": "shared/value.json"}"#),
+            ("items/b.json", r#"{"$path": "shared/value.json"}"#),
+            ("items/shared/value.json", "7"),
+        ],
+    );
+
+    let items: Vec<u8> = Loader::load_path(dir.join("root.json")).unwrap();
+
+    assert_eq!(items, [7, 7]);
+}
+
+#[test]
+fn glob_without_matches_returns_error() {
+    let dir = write_files(
+        "glob_empty",
+        &[
+            ("no_match.json", r#"{"$glob": "items/*.toml"}"#),
+            ("no_directory.json", r#"{"$glob": "missing/*.json"}"#),
+            ("items/a.json", "1"),
+        ],
+    );
+
+    let msg = load_error(dir.join("no_match.json"));
+    assert!(msg.starts_with("no files match "), "{msg}");
+    assert!(msg.ends_with("*.toml"), "{msg}");
+
+    let msg = load_error(dir.join("no_directory.json"));
+    assert!(msg.starts_with("failed to read directory "), "{msg}");
+}
+
+#[test]
+fn glob_rejects_wildcards_outside_the_file_name() {
+    for pattern in ["*/a.json", "**/*.json", "items/**", "items/**.json"] {
+        let content = format!(r#"{{"$glob": "{pattern}"}}"#);
+        let dir = write_files(
+            "glob_pattern",
+            &[("root.json", &content), ("items/a.json", "1")],
+        );
+
+        assert_eq!(
+            load_error(dir.join("root.json")),
+            format!("invalid $glob pattern {pattern}: only * in the file name is supported")
+        );
+    }
+}
+
+#[test]
+fn glob_reports_files_it_cannot_load() {
+    let dir = write_files(
+        "glob_unsupported",
+        &[
+            ("root.json", r#"{"$glob": "items/*"}"#),
+            ("items/a.json", "1"),
+            ("items/notes.txt", "text"),
+        ],
+    );
+
+    let msg = load_error(dir.join("root.json"));
+
+    assert!(msg.contains("unsupported file extension .txt"), "{msg}");
+}
+
+#[cfg(unix)]
+#[test]
+fn glob_follows_symlinks_and_reports_broken_ones() {
+    let dir = write_files(
+        "glob_symlink",
+        &[
+            ("root.json", r#"{"$glob": "items/*.json"}"#),
+            ("items/a.json", "1"),
+            ("target.json", "2"),
+        ],
+    );
+
+    std::os::unix::fs::symlink("../target.json", dir.join("items/b.json")).unwrap();
+    let items: Vec<u8> = Loader::load_path(dir.join("root.json")).unwrap();
+    assert_eq!(items, [1, 2]);
+
+    std::os::unix::fs::symlink("../missing.json", dir.join("items/c.json")).unwrap();
+    let msg = load_error(dir.join("root.json"));
+    assert!(
+        msg.contains("failed to read") && msg.contains("c.json"),
+        "{msg}"
+    );
+}
+
+#[test]
+fn glob_that_matches_its_own_file_is_circular() {
+    let dir = write_files("glob_self", &[("root.json", r#"{"$glob": "*.json"}"#)]);
+
+    let msg = load_error(dir.join("root.json"));
+
+    assert!(msg.starts_with("circular reference: "), "{msg}");
+}
+
+/// Tests run in the package root, where the pattern has no directory part.
+#[cfg(feature = "toml")]
+#[test]
+fn glob_in_env_is_relative_to_the_working_directory() {
+    unsafe { std::env::set_var("LOAD_CONFIG_TEST_GLOB", r#"{"$glob": "Cargo.t*"}"#) };
+
+    let value = Loader::load_value_from_env("LOAD_CONFIG_TEST_GLOB").unwrap();
+
+    let Value::List(files) = value else {
+        panic!("expected a list");
+    };
+    assert_eq!(files.len(), 1);
 }

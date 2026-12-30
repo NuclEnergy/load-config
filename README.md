@@ -1,6 +1,6 @@
 # load-config
 
-A flexible configuration loader for Rust that supports loading typed configs from files and environment variables, with support for special inline directives like `$path` and `$env`.
+A flexible configuration loader for Rust that supports loading typed configs from files and environment variables, with support for special inline directives like `$path`, `$glob`, and `$env`.
 
 `load-config` is designed for configuration composition. You can keep your main config small and reference external files or environment variables directly inside the config tree.
 
@@ -12,6 +12,7 @@ A flexible configuration loader for Rust that supports loading typed configs fro
   - environment variables
 - Resolve inline special directives:
   - `$path`
+  - `$glob`
   - `$env`
   - `$text`
 - Recursive config composition
@@ -125,6 +126,37 @@ the final resolved structure becomes:
   }
 }
 ```
+
+### `$glob`
+
+Use `$glob` to replace the current node with a list of config files. It is the same as writing one `$path` per file.
+
+Input:
+
+```json
+{
+  "services": { "$glob": "services/*.toml" }
+}
+```
+
+If `services` contains `orders.toml` and `users.toml`, this is equivalent to:
+
+```json
+{
+  "services": [
+    { "$path": "services/orders.toml" },
+    { "$path": "services/users.toml" }
+  ]
+}
+```
+
+- Files are sorted by name, so the order is the same on every machine. Names are compared as text: `10.toml` comes before `2.toml`, so use prefixes such as `01-` and `02-` when the order matters
+- The files are never merged. At the top level of a file, `$glob` turns the whole file into a list, which loads into a `Vec<T>`
+- `*` is the only wildcard, and only in the file name. `services/*/a.toml` and `**` are errors
+- Matching nothing is an error, and so is matching a file with an unsupported extension. Prefer `*.toml` over `*`
+- Directories and hidden files are skipped. Start the pattern with `.` to match hidden files
+- A pattern that matches the file it is written in is a circular reference. Keep the matched files in their own directory
+- In YAML, quote patterns that start with `*`: `$glob: "*.toml"`
 
 ### `$env`
 
@@ -308,6 +340,7 @@ Common errors include:
 - parse failures
 - invalid special directive shape
 - circular references
+- `$glob` patterns that match no files
 - missing environment variables
 - type conversion failures during deserialization
 - unsupported YAML constructs such as complex mapping keys or aliases
@@ -316,7 +349,7 @@ Type and syntax errors name the kind of value that was found, not the value itse
 
 ## Relative Path Resolution
 
-When using `$path` or `$text` inside a loaded file, relative paths are resolved relative to the file that contains the directive, not the process working directory.
+When using `$path`, `$glob`, or `$text` inside a loaded file, relative paths are resolved relative to the file that contains the directive, not the process working directory.
 
 For example:
 
