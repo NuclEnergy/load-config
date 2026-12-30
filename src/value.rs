@@ -2,7 +2,11 @@ use std::path::Path;
 
 use serde_core::de::{Deserialize, DeserializeOwned, Deserializer, MapAccess, SeqAccess, Visitor};
 
-use crate::{Error, map::Map, special::Special};
+use crate::{
+    Error,
+    map::Map,
+    special::{Context, Special},
+};
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub enum Value {
@@ -137,20 +141,20 @@ impl Value {
     }
 
     pub fn resolve_specials(self, base_dir: Option<&Path>) -> Result<Self, Error> {
-        self.resolve_within(base_dir, &mut Vec::new())
+        self.resolve_within(base_dir, &mut Context::default())
     }
 
     pub(crate) fn resolve_within(
         self,
         base_dir: Option<&Path>,
-        chain: &mut Vec<String>,
+        context: &mut Context,
     ) -> Result<Self, Error> {
         match self {
-            Self::Dict(dict) => Self::resolve_dict_specials(dict, base_dir, chain),
+            Self::Dict(dict) => Self::resolve_dict_specials(dict, base_dir, context),
             Self::List(list) => {
                 let mut resolved = Vec::with_capacity(list.len());
                 for value in list {
-                    resolved.push(value.resolve_within(base_dir, chain)?);
+                    resolved.push(value.resolve_within(base_dir, context)?);
                 }
                 Ok(Self::List(resolved))
             }
@@ -161,7 +165,7 @@ impl Value {
     fn resolve_dict_specials(
         dict: Dict,
         base_dir: Option<&Path>,
-        chain: &mut Vec<String>,
+        context: &mut Context,
     ) -> Result<Self, Error> {
         let mut directive = None;
         let mut default = None;
@@ -186,7 +190,7 @@ impl Value {
 
             let mut resolved = Map::default();
             for (key, value) in members {
-                resolved.insert(key, value.resolve_within(base_dir, chain)?);
+                resolved.insert(key, value.resolve_within(base_dir, context)?);
             }
             return Ok(Self::Dict(resolved));
         };
@@ -211,8 +215,8 @@ impl Value {
             _ => unreachable!("checked by is_special_key"),
         };
 
-        match (special.load_value_within(base_dir, chain)?, default) {
-            (Self::UnsetEnv(_), Some(default)) => default.resolve_within(base_dir, chain),
+        match (special.load_value_within(base_dir, context)?, default) {
+            (Self::UnsetEnv(_), Some(default)) => default.resolve_within(base_dir, context),
             (value, _) => Ok(value),
         }
     }

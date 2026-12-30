@@ -331,6 +331,22 @@ All of them return a `load_config::Value`. A `$env` directive whose variable is 
 let pem: String = Loader::load_text("certs/server.pem")?;
 ```
 
+### Restrict file access to a directory
+
+By default, `$path`, `$text`, and `$glob` can read any file the process can. Set a root directory to refuse everything outside of it:
+
+```rust
+let loader = Loader::new().root("/etc/my-app");
+
+let config = loader.path("config.toml").load::<MyConfig>()?;
+```
+
+- Symlinks are followed before the check, so a link cannot lead outside
+- Relative paths that are not written in a file, such as `config.toml` above, start at the root instead of the working directory
+- A file outside the root and a missing file give the same error
+- `$env` is not restricted: a configuration file can still read any environment variable
+- Shortcuts such as `Loader::load_path` have no root
+
 ### Builder-style entry
 
 ```rust
@@ -404,7 +420,7 @@ For example:
 
 The same rule applies to YAML files.
 
-Directives in an environment variable or in a string passed to `load_str` have no containing file. Their relative paths are resolved from the process working directory.
+Directives in an environment variable or in a string passed to `load_str` have no containing file. Their relative paths are resolved from the root directory if there is one, and from the process working directory otherwise.
 
 This makes configuration composition predictable and portable.
 

@@ -5,6 +5,69 @@ use std::{
 
 use crate::{Error, format::Format, value::Value};
 
+/// State shared by everything read during one load.
+#[derive(Default)]
+pub(crate) struct Context {
+    /// Names of the files and environment variables being loaded, outermost first.
+    chain: Vec<String>,
+    root: Option<Root>,
+}
+
+struct Root {
+    dir: PathBuf,
+    canonical: PathBuf,
+}
+
+impl Context {
+    pub(crate) fn with_root(dir: &Path) -> Result<Self, Error> {
+        let canonical = std::fs::canonicalize(dir).map_err(|err| {
+            Error::Message(format!(
+                "failed to read root directory {}: {err}",
+                dir.display()
+            ))
+        })?;
+
+        Ok(Self {
+            chain: Vec::new(),
+            root: Some(Root {
+                dir: dir.to_path_buf(),
+                canonical,
+            }),
+        })
+    }
+
+    /// `base_dir` is the directory of the file that contains the path, if any.
+    fn resolve_path(&self, path: &Path, base_dir: Option<&Path>) -> PathBuf {
+        let root_dir = self.root.as_ref().map(|root| root.dir.as_path());
+
+        // Joining an absolute path replaces the base.
+        match base_dir.or(root_dir) {
+            Some(base_dir) => base_dir.join(path),
+            None => path.to_path_buf(),
+        }
+    }
+
+    /// Returns the path to read from, after checking that it is inside the root directory.
+    fn authorize(&self, path: &Path) -> Result<PathBuf, Error> {
+        let Some(root) = &self.root else {
+            return Ok(path.to_path_buf());
+        };
+
+        // Symlinks are followed first, so a link cannot lead outside. A missing file
+        // gets the same error, to not reveal which files exist outside.
+        std::fs::canonicalize(path)
+            .ok()
+            .filter(|canonical| canonical.starts_with(&root.canonical))
+            .ok_or_else(|| {
+                Error::Message(format!(
+                    "failed to read {}: not found inside the root directory {}",
+                    path.display(),
+                    root.dir.display()
+                ))
+            })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Special<'a> {
     Path(&'a Path),
@@ -34,26 +97,26 @@ impl<'a> Special<'a> {
         matches!(key, "$path" | "$env" | "$text" | "$glob")
     }
 
-    pub(crate) fn load_value(&self) -> Result<Value, Error> {
-        self.load_value_within(None, &mut Vec::new())
-    }
-
-    /// `chain` names the files and environment variables being loaded, outermost first.
     pub(crate) fn load_value_within(
         &self,
         base_dir: Option<&Path>,
-        chain: &mut Vec<String>,
+        context: &mut Context,
     ) -> Result<Value, Error> {
         match self {
-            Self::Path(path) => load_value_from_path(path, base_dir, chain),
-            Self::Env(name) => load_value_from_env(name, chain),
-            Self::Text(path) => load_text_from_path(path, base_dir),
-            Self::Glob(pattern) => load_values_from_glob(pattern, base_dir, chain),
+            Self::Path(path) => {
+                load_value_from_path(&context.resolve_path(path, base_dir), context)
+            }
+            Self::Env(name) => load_value_from_env(name, context),
+            // Text content is a leaf: it is neither parsed nor scanned for directives.
+            Self::Text(path) => {
+                read_file(&context.resolve_path(path, base_dir), context).map(Value::String)
+            }
+            Self::Glob(pattern) => load_values_from_glob(pattern, base_dir, context),
         }
     }
 }
 
-fn load_value_from_env(name: &str, chain: &mut Vec<String>) -> Result<Value, Error> {
+fn load_value_from_env(name: &str, context: &mut Context) -> Result<Value, Error> {
     let value = match std::env::var(name) {
         Ok(value) => value,
         // Whether this is an error depends on `$default` and on the type of the field.
@@ -70,7 +133,7 @@ fn load_value_from_env(name: &str, chain: &mut Vec<String>) -> Result<Value, Err
         parse_string_like_value(&value),
         None,
         format!("$env {name}"),
-        chain,
+        context,
     )
 }
 
@@ -80,26 +143,20 @@ fn resolve_source(
     value: Value,
     base_dir: Option<&Path>,
     source: String,
-    chain: &mut Vec<String>,
+    context: &mut Context,
 ) -> Result<Value, Error> {
-    if let Some(start) = chain.iter().position(|active| *active == source) {
+    if let Some(start) = context.chain.iter().position(|active| *active == source) {
         return Err(Error::Message(format!(
             "circular reference: {} -> {source}",
-            chain[start..].join(" -> ")
+            context.chain[start..].join(" -> ")
         )));
     }
 
-    chain.push(source);
-    let resolved = value.resolve_within(base_dir, chain)?;
-    chain.pop();
+    context.chain.push(source);
+    let resolved = value.resolve_within(base_dir, context)?;
+    context.chain.pop();
 
     Ok(resolved)
-}
-
-/// Text content is a leaf: it is neither parsed nor scanned for directives.
-fn load_text_from_path(path: &Path, base_dir: Option<&Path>) -> Result<Value, Error> {
-    let (_, content) = read_file(path, base_dir)?;
-    Ok(Value::String(content))
 }
 
 /// Loads every matching file as `$path` would, ordered by file name so that the
@@ -107,7 +164,7 @@ fn load_text_from_path(path: &Path, base_dir: Option<&Path>) -> Result<Value, Er
 fn load_values_from_glob(
     pattern: &Path,
     base_dir: Option<&Path>,
-    chain: &mut Vec<String>,
+    context: &mut Context,
 ) -> Result<Value, Error> {
     let name_pattern = pattern.file_name().unwrap_or_default().to_string_lossy();
     let in_directory = pattern
@@ -121,7 +178,7 @@ fn load_values_from_glob(
         )));
     }
 
-    let resolved = resolve_path(pattern, base_dir);
+    let resolved = context.resolve_path(pattern, base_dir);
     let dir = match resolved.parent() {
         Some(dir) if !dir.as_os_str().is_empty() => dir,
         _ => Path::new("."),
@@ -130,7 +187,7 @@ fn load_values_from_glob(
         |err| Error::Message(format!("failed to read directory {}: {err}", dir.display()));
 
     let mut names = Vec::new();
-    for entry in std::fs::read_dir(dir).map_err(read_error)? {
+    for entry in std::fs::read_dir(context.authorize(dir)?).map_err(read_error)? {
         let name = entry.map_err(read_error)?.file_name();
         let text = name.to_string_lossy();
         let is_hidden = text.starts_with('.') && !name_pattern.starts_with('.');
@@ -151,7 +208,7 @@ fn load_values_from_glob(
     names.sort();
     names
         .iter()
-        .map(|name| load_value_from_path(&dir.join(name), None, chain))
+        .map(|name| load_value_from_path(&dir.join(name), context))
         .collect::<Result<Vec<_>, _>>()
         .map(Value::List)
 }
@@ -180,59 +237,40 @@ fn matches_wildcard(pattern: &str, name: &str) -> bool {
     true
 }
 
-fn read_file(path: &Path, base_dir: Option<&Path>) -> Result<(PathBuf, String), Error> {
-    let resolved = resolve_path(path, base_dir);
-    let content = std::fs::read_to_string(&resolved)
-        .map_err(|err| Error::Message(format!("failed to read {}: {err}", resolved.display())))?;
-
-    Ok((resolved, content))
+fn read_file(path: &Path, context: &Context) -> Result<String, Error> {
+    std::fs::read_to_string(context.authorize(path)?)
+        .map_err(|err| Error::Message(format!("failed to read {}: {err}", path.display())))
 }
 
-fn load_value_from_path(
-    path: &Path,
-    base_dir: Option<&Path>,
-    chain: &mut Vec<String>,
-) -> Result<Value, Error> {
-    let (resolved, content) = read_file(path, base_dir)?;
+fn load_value_from_path(path: &Path, context: &mut Context) -> Result<Value, Error> {
+    let content = read_file(path, context)?;
 
-    let ext = resolved
+    let ext = path
         .extension()
         .and_then(|ext| ext.to_str())
         .map(str::to_ascii_lowercase);
 
-    let current_base_dir = resolved.parent();
-
     let Some(ext) = ext else {
         return Err(Error::Message(format!(
             "cannot determine file format for {}; use $text to load it as plain text",
-            resolved.display()
+            path.display()
         )));
     };
     let Some(format) = Format::from_extension(&ext) else {
         return Err(Error::Message(format!(
             "unsupported file extension .{ext} for {}; use $text to load it as plain text",
-            resolved.display()
+            path.display()
         )));
     };
-    let value = format.parse(&content, &resolved.display().to_string())?;
+    let value = format.parse(&content, &path.display().to_string())?;
 
     // The same file can be reached through different relative paths or symlinks.
-    let source = std::fs::canonicalize(&resolved)
-        .unwrap_or_else(|_| resolved.clone())
+    let source = std::fs::canonicalize(path)
+        .unwrap_or_else(|_| path.to_path_buf())
         .display()
         .to_string();
 
-    resolve_source(value, current_base_dir, source, chain)
-}
-
-fn resolve_path(path: &Path, base_dir: Option<&Path>) -> PathBuf {
-    if path.is_absolute() {
-        path.to_path_buf()
-    } else if let Some(base_dir) = base_dir {
-        base_dir.join(path)
-    } else {
-        path.to_path_buf()
-    }
+    resolve_source(value, path.parent(), source, context)
 }
 
 /// Parses JSON, falling back to the verbatim text.

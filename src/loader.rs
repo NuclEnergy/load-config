@@ -1,15 +1,30 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde_core::de::DeserializeOwned;
 
-use crate::{Error, Format, special::Special, value::Value};
+use crate::{
+    Error, Format,
+    special::{Context, Special},
+    value::Value,
+};
 
-#[derive(Debug, Default, Clone, Copy)]
-pub struct Loader;
+#[derive(Debug, Default, Clone)]
+pub struct Loader {
+    root: Option<PathBuf>,
+}
 
 impl Loader {
     pub const fn new() -> Self {
-        Self
+        Self { root: None }
+    }
+
+    /// Only allows reading files inside `dir`, after following symlinks.
+    ///
+    /// Relative paths that are not written in a file are then resolved from `dir`
+    /// instead of the working directory. `$env` can still read any variable.
+    pub fn root(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.root = Some(dir.into());
+        self
     }
 
     pub fn load_path<T>(path: impl AsRef<Path>) -> Result<T, Error>
@@ -53,26 +68,25 @@ impl Loader {
     }
 
     pub fn path<'a, P: AsRef<Path> + ?Sized>(&self, path: &'a P) -> Source<'a> {
-        Source {
-            input: Input::Special(Special::Path(path.as_ref())),
-        }
+        self.source(Input::Special(Special::Path(path.as_ref())))
     }
 
     pub fn env<'a, N: AsRef<str> + ?Sized>(&self, name: &'a N) -> Source<'a> {
-        Source {
-            input: Input::Special(Special::new_env(name.as_ref())),
-        }
+        self.source(Input::Special(Special::new_env(name.as_ref())))
     }
 
     pub fn text<'a, P: AsRef<Path> + ?Sized>(&self, path: &'a P) -> Source<'a> {
-        Source {
-            input: Input::Special(Special::Text(path.as_ref())),
-        }
+        self.source(Input::Special(Special::Text(path.as_ref())))
     }
 
     pub fn str<'a, S: AsRef<str> + ?Sized>(&self, content: &'a S, format: Format) -> Source<'a> {
+        self.source(Input::Str(content.as_ref(), format))
+    }
+
+    fn source<'a>(&self, input: Input<'a>) -> Source<'a> {
         Source {
-            input: Input::Str(content.as_ref(), format),
+            input,
+            root: self.root.clone(),
         }
     }
 }
@@ -80,6 +94,7 @@ impl Loader {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Source<'a> {
     input: Input<'a>,
+    root: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -104,9 +119,16 @@ impl<'a> Source<'a> {
     }
 
     fn resolve(&self) -> Result<Value, Error> {
+        let mut context = match &self.root {
+            Some(root) => Context::with_root(root)?,
+            None => Context::default(),
+        };
+
         match &self.input {
-            Input::Special(special) => special.load_value(),
-            Input::Str(content, format) => format.parse(content, "string")?.resolve_specials(None),
+            Input::Special(special) => special.load_value_within(None, &mut context),
+            Input::Str(content, format) => format
+                .parse(content, "string")?
+                .resolve_within(None, &mut context),
         }
     }
 }
