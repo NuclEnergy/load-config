@@ -155,3 +155,80 @@ fn non_utf8_env_error_does_not_reveal_the_value() {
 
     assert_hides_secret(Loader::load_env::<String>("LOAD_CONFIG_TEST_NON_UTF8"));
 }
+
+#[derive(Debug, Deserialize)]
+struct Service {
+    #[allow(dead_code)]
+    ports: Vec<Port>,
+}
+
+#[track_caller]
+fn assert_error<T: DeserializeOwned + Debug>(name: &str, content: &str, expected: &str) {
+    let msg = load::<T>(name, content).unwrap_err().to_string();
+    assert!(
+        msg.starts_with(expected),
+        "expected {expected:?}, got {msg:?}"
+    );
+}
+
+#[test]
+fn errors_name_the_field() {
+    assert_error::<HashMap<String, Service>>(
+        "path_nested.json",
+        r#"{"web": {"ports": [{"port": 1}, {"port": 70000}]}}"#,
+        "web.ports[1].port: invalid type for u16: out of range",
+    );
+    assert_error::<Vec<Vec<u8>>>(
+        "path_list.json",
+        "[[1], [2, 300]]",
+        "[1][1]: invalid type for u8",
+    );
+    assert_error::<Port>(
+        "path_null.json",
+        r#"{"port": null}"#,
+        "port: invalid type for u64: null",
+    );
+    assert_error::<HashMap<u16, u8>>(
+        "path_key.json",
+        r#"{"web": 1}"#,
+        "web: invalid type for u64",
+    );
+    assert_error::<HashMap<String, Port>>(
+        "path_quoted.json",
+        r#"{"example.com": {"port": "x"}}"#,
+        r#""example.com".port: invalid type for u64"#,
+    );
+
+    // There is no field to name at the top level.
+    assert_error::<u8>("path_root.json", "300", "invalid type for u8: out of range");
+}
+
+#[test]
+fn errors_name_fields_inside_enum_variants() {
+    assert_error::<Vec<Storage>>(
+        "path_newtype.json",
+        r#"[{"file": []}]"#,
+        "[0].file: invalid type for string: sequence",
+    );
+    assert_error::<Vec<Storage>>(
+        "path_tuple.json",
+        r#"[{"pair": [1, 300]}]"#,
+        "[0].pair[1]: invalid type for u8",
+    );
+    assert_error::<Vec<Storage>>(
+        "path_struct.json",
+        r#"[{"s3": {"bucket": {}}}]"#,
+        "[0].s3.bucket: invalid type for string: map",
+    );
+}
+
+#[test]
+fn missing_field_error_carries_the_full_path() {
+    let err = load::<HashMap<String, Service>>("path_missing.json", r#"{"web": {"ports": [{}]}}"#)
+        .unwrap_err();
+
+    assert!(
+        matches!(&err, Error::NotFound(path) if path == "web.ports[0].port"),
+        "{err:?}"
+    );
+}

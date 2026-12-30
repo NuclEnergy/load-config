@@ -213,7 +213,7 @@ impl Value {
     /// Names the kind of value for error messages, which must not reveal the value itself.
     pub(crate) fn kind(&self) -> &'static str {
         match self {
-            Self::None => "none",
+            Self::None => "null",
             Self::Bool(_) => "boolean",
             Self::I64(_) | Self::I128(_) | Self::U64(_) | Self::U128(_) => "integer",
             Self::Float(_) => "float",
@@ -340,9 +340,10 @@ impl TryFrom<Value> for bool {
             Value::U128(u128) => Ok(u128 != 0),
             Value::Float(f64) => Ok(f64 != 0.0),
             Value::String(string) => parse_text(&string, "bool"),
-            Value::None => Err(Error::NotFound("bool".to_string())),
-            Value::Dict(_) => Err(Error::Message("invalid type for bool: dict".to_string())),
-            Value::List(_) => Err(Error::Message("invalid type for bool: list".to_string())),
+            other => Err(Error::Message(format!(
+                "invalid type for bool: {}",
+                other.kind()
+            ))),
         }
     }
 }
@@ -359,11 +360,10 @@ impl TryFrom<Value> for String {
             Value::U64(u64) => Ok(u64.to_string()),
             Value::U128(u128) => Ok(u128.to_string()),
             Value::Float(f64) => Ok(f64.to_string()),
-            Value::None => Err(Error::NotFound("string".to_string())),
-            Value::Dict(_) => Err(Error::Message("invalid type for string: map".to_string())),
-            Value::List(_) => Err(Error::Message(
-                "invalid type for string: sequence".to_string(),
-            )),
+            other => Err(Error::Message(format!(
+                "invalid type for string: {}",
+                other.kind()
+            ))),
         }
     }
 }
@@ -380,9 +380,10 @@ impl TryFrom<Value> for f64 {
             Value::U128(u128) => Ok(u128 as f64),
             Value::Float(f64) => Ok(f64),
             Value::String(string) => parse_text(&string, "f64"),
-            Value::None => Err(Error::NotFound("f64".to_string())),
-            Value::Dict(_) => Err(Error::Message("invalid type for f64: map".to_string())),
-            Value::List(_) => Err(Error::Message("invalid type for f64: sequence".to_string())),
+            other => Err(Error::Message(format!(
+                "invalid type for f64: {}",
+                other.kind()
+            ))),
         }
     }
 }
@@ -418,9 +419,10 @@ impl TryFrom<Value> for i64 {
                 Ok(rounded as i64)
             }
             Value::String(string) => parse_text(&string, "i64"),
-            Value::None => Err(Error::NotFound("i64".to_string())),
-            Value::Dict(_) => Err(Error::Message("invalid type for i64: map".to_string())),
-            Value::List(_) => Err(Error::Message("invalid type for i64: sequence".to_string())),
+            other => Err(Error::Message(format!(
+                "invalid type for i64: {}",
+                other.kind()
+            ))),
         }
     }
 }
@@ -446,11 +448,10 @@ impl TryFrom<Value> for i128 {
                 Ok(f64.round() as i128)
             }
             Value::String(string) => parse_text(&string, "i128"),
-            Value::None => Err(Error::NotFound("i128".to_string())),
-            Value::Dict(_) => Err(Error::Message("invalid type for i128: map".to_string())),
-            Value::List(_) => Err(Error::Message(
-                "invalid type for i128: sequence".to_string(),
-            )),
+            other => Err(Error::Message(format!(
+                "invalid type for i128: {}",
+                other.kind()
+            ))),
         }
     }
 }
@@ -488,9 +489,10 @@ impl TryFrom<Value> for u64 {
                 Ok(rounded as u64)
             }
             Value::String(string) => parse_text(&string, "u64"),
-            Value::None => Err(Error::NotFound("u64".to_string())),
-            Value::Dict(_) => Err(Error::Message("invalid type for u64: map".to_string())),
-            Value::List(_) => Err(Error::Message("invalid type for u64: sequence".to_string())),
+            other => Err(Error::Message(format!(
+                "invalid type for u64: {}",
+                other.kind()
+            ))),
         }
     }
 }
@@ -524,11 +526,10 @@ impl TryFrom<Value> for u128 {
                 Ok(rounded as u128)
             }
             Value::String(string) => parse_text(&string, "u128"),
-            Value::None => Err(Error::NotFound("u128".to_string())),
-            Value::Dict(_) => Err(Error::Message("invalid type for u128: map".to_string())),
-            Value::List(_) => Err(Error::Message(
-                "invalid type for u128: sequence".to_string(),
-            )),
+            other => Err(Error::Message(format!(
+                "invalid type for u128: {}",
+                other.kind()
+            ))),
         }
     }
 }

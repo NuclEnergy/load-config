@@ -190,7 +190,7 @@ impl<'de> de::Deserializer<'de> for Value {
         match self {
             Value::None => visitor.visit_unit(),
             other => Err(Error::Message(format!(
-                "invalid type for unit: expected none, got {}",
+                "invalid type for unit: expected null, got {}",
                 other.kind()
             ))),
         }
@@ -304,14 +304,14 @@ impl<'de> de::Deserializer<'de> for Value {
 
 struct MapAccess {
     entries: <Dict as IntoIterator>::IntoIter,
-    value: Option<Value>,
+    current: Option<(String, Value)>,
 }
 
 impl MapAccess {
     fn new(map: Dict) -> Self {
         Self {
             entries: map.into_iter(),
-            value: None,
+            current: None,
         }
     }
 }
@@ -327,20 +327,24 @@ impl<'de> de::MapAccess<'de> for MapAccess {
             return Ok(None);
         };
 
-        self.value = Some(value);
         // Going through `Value` lets keys be numbers, booleans, enums and newtypes.
-        seed.deserialize(Value::String(key)).map(Some)
+        let parsed = seed
+            .deserialize(Value::String(key.clone()))
+            .map_err(|err| err.in_member(&key))?;
+        self.current = Some((key, value));
+
+        Ok(Some(parsed))
     }
 
     fn next_value_seed<V>(&mut self, seed: V) -> Result<V::Value, Self::Error>
     where
         V: de::DeserializeSeed<'de>,
     {
-        let value = self
-            .value
+        let (key, value) = self
+            .current
             .take()
             .ok_or_else(|| Error::Message("missing map value".to_string()))?;
-        seed.deserialize(value)
+        seed.deserialize(value).map_err(|err| err.in_member(&key))
     }
 
     fn size_hint(&self) -> Option<usize> {
@@ -349,13 +353,13 @@ impl<'de> de::MapAccess<'de> for MapAccess {
 }
 
 struct SeqAccess {
-    elements: std::vec::IntoIter<Value>,
+    elements: std::iter::Enumerate<std::vec::IntoIter<Value>>,
 }
 
 impl SeqAccess {
     fn new(elements: Vec<Value>) -> Self {
         Self {
-            elements: elements.into_iter(),
+            elements: elements.into_iter().enumerate(),
         }
     }
 }
@@ -368,7 +372,10 @@ impl<'de> de::SeqAccess<'de> for SeqAccess {
         T: de::DeserializeSeed<'de>,
     {
         match self.elements.next() {
-            Some(value) => seed.deserialize(value).map(Some),
+            Some((index, value)) => seed
+                .deserialize(value)
+                .map(Some)
+                .map_err(|err| err.in_element(index)),
             None => Ok(None),
         }
     }
@@ -435,13 +442,13 @@ impl<'de> de::VariantAccess<'de> for EnumAccess {
     {
         match self.value {
             Value::Dict(t) => {
-                let (_name, value) = t.into_iter().next().ok_or_else(|| {
+                let (name, value) = t.into_iter().next().ok_or_else(|| {
                     Error::Message(format!(
                         "missing newtype variant value for enum {}",
                         self.name
                     ))
                 })?;
-                seed.deserialize(value)
+                seed.deserialize(value).map_err(|err| err.in_member(&name))
             }
             _ => Err(Error::Message(format!(
                 "invalid newtype variant representation for enum {}",
@@ -456,13 +463,14 @@ impl<'de> de::VariantAccess<'de> for EnumAccess {
     {
         match self.value {
             Value::Dict(t) => {
-                let (_name, value) = t.into_iter().next().ok_or_else(|| {
+                let (name, value) = t.into_iter().next().ok_or_else(|| {
                     Error::Message(format!(
                         "missing tuple variant value for enum {}",
                         self.name
                     ))
                 })?;
                 de::Deserializer::deserialize_seq(value, visitor)
+                    .map_err(|err| err.in_member(&name))
             }
             _ => Err(Error::Message(format!(
                 "invalid tuple variant representation for enum {}",
@@ -481,13 +489,14 @@ impl<'de> de::VariantAccess<'de> for EnumAccess {
     {
         match self.value {
             Value::Dict(t) => {
-                let (_name, value) = t.into_iter().next().ok_or_else(|| {
+                let (name, value) = t.into_iter().next().ok_or_else(|| {
                     Error::Message(format!(
                         "missing struct variant value for enum {}",
                         self.name
                     ))
                 })?;
                 de::Deserializer::deserialize_map(value, visitor)
+                    .map_err(|err| err.in_member(&name))
             }
             _ => Err(Error::Message(format!(
                 "invalid struct variant representation for enum {}",

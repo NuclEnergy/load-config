@@ -6,6 +6,7 @@
 
 - `$glob` special directive that loads every matching file into a list, sorted by file name
 - `Value` is now exported, so the result of `load_value_*` can be named and matched on
+- Conversion errors name the field, as in `web.ports[1].port: invalid type for u16: out of range`
 - Map keys can be numbers, booleans, enums, and newtypes
 - `#[serde(other)]` enum variants work
 
@@ -13,6 +14,8 @@
 
 - `$glob` is now a reserved key
 - `$path`, `$glob`, `$env` or `$text` next to other fields in the same object is now an error; it used to be silently ignored
+- `Error` has a new `Field` variant for conversion errors inside a map or list, and `Error::NotFound` holds the full path of the missing field
+- `null` for a required field is reported as an invalid type; it used to be reported as a missing field named after the type
 - An environment variable holding a number that does not print back identically, such as `1.10` or `1e10`, is kept as a string in `Value`. Plain numeric fields still parse it, but `#[serde(flatten)]` and untagged fields see a string
 - Integer fields no longer accept environment variables written as `3306.0` or `1e3`
 - Strings that contain a number or boolean can be loaded into numeric and boolean fields

@@ -5,6 +5,48 @@ pub enum Error {
     Frozen,
     NotFound(String),
     Message(String),
+    /// A value could not be converted. `path` locates it, as in `services[0].port`.
+    Field {
+        path: String,
+        message: String,
+    },
+}
+
+impl Error {
+    /// Records that the error happened inside the map member `key`.
+    pub(crate) fn in_member(self, key: &str) -> Self {
+        // Quote keys that would make the path ambiguous, such as host names.
+        if key.is_empty() || key.contains(['.', '[', ']', '"', ' ']) {
+            self.inside(format!("{key:?}"))
+        } else {
+            self.inside(key.to_owned())
+        }
+    }
+
+    /// Records that the error happened inside the list element at `index`.
+    pub(crate) fn in_element(self, index: usize) -> Self {
+        self.inside(format!("[{index}]"))
+    }
+
+    fn inside(self, parent: String) -> Self {
+        let join = |path: String| {
+            let separator = if path.starts_with('[') { "" } else { "." };
+            format!("{parent}{separator}{path}")
+        };
+
+        match self {
+            Self::Frozen => Self::Frozen,
+            Self::NotFound(field) => Self::NotFound(join(field)),
+            Self::Field { path, message } => Self::Field {
+                path: join(path),
+                message,
+            },
+            Self::Message(message) => Self::Field {
+                path: parent,
+                message,
+            },
+        }
+    }
 }
 
 impl std::error::Error for Error {}
@@ -14,6 +56,7 @@ impl std::fmt::Display for Error {
         match self {
             Error::Frozen => write!(f, "configuration is frozen"),
             Error::Message(msg) => write!(f, "{msg}"),
+            Error::Field { path, message } => write!(f, "{path}: {message}"),
             Error::NotFound(key) => {
                 write!(f, "missing configuration field: {key:?}")
             }
