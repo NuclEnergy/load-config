@@ -2,7 +2,6 @@ use serde_core::de::{Expected, Unexpected};
 
 #[derive(Debug)]
 pub enum Error {
-    Frozen,
     NotFound(String),
     Message(String),
     /// A value could not be converted. `path` locates it, as in `services[0].port`.
@@ -35,7 +34,6 @@ impl Error {
         };
 
         match self {
-            Self::Frozen => Self::Frozen,
             Self::NotFound(field) => Self::NotFound(join(field)),
             Self::Field { path, message } => Self::Field {
                 path: join(path),
@@ -54,7 +52,6 @@ impl std::error::Error for Error {}
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Error::Frozen => write!(f, "configuration is frozen"),
             Error::Message(msg) => write!(f, "{msg}"),
             Error::Field { path, message } => write!(f, "{path}: {message}"),
             Error::NotFound(key) => {
@@ -101,14 +98,5 @@ fn describe(unexpected: Unexpected<'_>) -> String {
         Unexpected::Char(_) => "character".to_string(),
         Unexpected::Str(_) => "string".to_string(),
         other => other.to_string(),
-    }
-}
-
-impl serde_core::ser::Error for Error {
-    fn custom<T>(msg: T) -> Self
-    where
-        T: std::fmt::Display,
-    {
-        Self::Message(msg.to_string())
     }
 }

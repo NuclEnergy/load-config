@@ -3,19 +3,13 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use serde::{Deserialize, Serialize};
-
 use crate::{Error, map::Map, value::Value};
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Special<'a> {
-    #[serde(rename = "$path")]
     Path(&'a Path),
-    #[serde(rename = "$env")]
     Env(&'a str),
-    #[serde(rename = "$text")]
     Text(&'a Path),
-    #[serde(rename = "$glob")]
     Glob(&'a Path),
 }
 

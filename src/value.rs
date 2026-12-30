@@ -1,7 +1,6 @@
 use std::path::Path;
 
-use serde::de::DeserializeOwned;
-use serde_core::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
+use serde_core::de::{Deserialize, DeserializeOwned, Deserializer, MapAccess, SeqAccess, Visitor};
 
 use crate::{Error, map::Map, special::Special};
 

@@ -26,6 +26,11 @@
 - Integer fields no longer accept environment variables written as `3306.0` or `1e3`
 - Strings that contain a number or boolean can be loaded into numeric and boolean fields
 
+### Removed
+
+- `Error::Frozen` and the `serde::ser::Error` implementation of `Error`, which were never used
+- The direct dependency on `serde` and its derive macro; `serde_core` is enough
+
 ### Fixed
 
 - TOML dates and times can be loaded into string fields

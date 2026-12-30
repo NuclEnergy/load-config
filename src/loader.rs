@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use serde::de::DeserializeOwned;
+use serde_core::de::DeserializeOwned;
 
 use crate::{Error, special::Special, value::Value};
 
@@ -67,8 +67,7 @@ impl<'a> Source<'a> {
     where
         T: DeserializeOwned,
     {
-        let value = self.load_value()?;
-        value.deserialize_into()
+        T::deserialize(self.load_value()?)
     }
 
     pub fn load_value(&self) -> Result<Value, Error> {
