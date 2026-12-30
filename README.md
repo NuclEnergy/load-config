@@ -25,7 +25,7 @@ Add this to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-load-config = "0.2"
+load-config = "0.3"
 serde = { version = "1", features = ["derive"] }
 ```
 
@@ -33,7 +33,7 @@ If you want to control enabled formats, you can disable default features and opt
 
 ```toml
 [dependencies]
-load-config = { version = "0.2", default-features = false, features = ["json", "toml", "yaml"] }
+load-config = { version = "0.3", default-features = false, features = ["json", "toml", "yaml"] }
 serde = { version = "1", features = ["derive"] }
 ```
 
