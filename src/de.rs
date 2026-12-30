@@ -2,7 +2,7 @@ use serde_core::de::{self, IntoDeserializer, value::StrDeserializer};
 
 use crate::{
     Error,
-    value::{Dict, Value},
+    value::{Dict, TOML_DATETIME_KEY, Value},
 };
 
 impl<'de> de::Deserializer<'de> for Value {
@@ -266,12 +266,18 @@ impl<'de> de::Deserializer<'de> for Value {
     fn deserialize_struct<V>(
         self,
         _name: &'static str,
-        _fields: &'static [&'static str],
+        fields: &'static [&'static str],
         visitor: V,
     ) -> Result<V::Value, Self::Error>
     where
         V: de::Visitor<'de>,
     {
+        // `toml::value::Datetime` expects the map that `Value` replaced with a string.
+        if fields == [TOML_DATETIME_KEY] && matches!(self, Value::String(_)) {
+            let datetime = Dict::from_iter([(TOML_DATETIME_KEY.to_string(), self)]);
+            return visitor.visit_map(MapAccess::new(datetime));
+        }
+
         self.deserialize_map(visitor)
     }
 

@@ -16,12 +16,14 @@
 - `$path`, `$glob`, `$env` or `$text` next to other fields in the same object is now an error; it used to be silently ignored
 - `Error` has a new `Field` variant for conversion errors inside a map or list, and `Error::NotFound` holds the full path of the missing field
 - `null` for a required field is reported as an invalid type; it used to be reported as a missing field named after the type
+- TOML dates and times are strings in `Value`. They used to be a map with an internal key. `toml::value::Datetime` fields still work, except inside `#[serde(flatten)]` and untagged fields
 - An environment variable holding a number that does not print back identically, such as `1.10` or `1e10`, is kept as a string in `Value`. Plain numeric fields still parse it, but `#[serde(flatten)]` and untagged fields see a string
 - Integer fields no longer accept environment variables written as `3306.0` or `1e3`
 - Strings that contain a number or boolean can be loaded into numeric and boolean fields
 
 ### Fixed
 
+- TOML dates and times can be loaded into string fields
 - Circular `$path` and `$env` references return an error instead of overflowing the stack
 - String fields receive the exact text of an environment variable; `1.10` used to become `1.1`
 - Environment variables with characters such as full-width spaces or joined emoji no longer fail to load

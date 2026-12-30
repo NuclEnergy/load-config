@@ -232,3 +232,28 @@ fn missing_field_error_carries_the_full_path() {
         "{err:?}"
     );
 }
+
+#[cfg(feature = "toml")]
+#[test]
+fn toml_datetimes_load_as_text_or_as_datetime() {
+    #[derive(Debug, Deserialize)]
+    struct Config<T> {
+        dates: Vec<T>,
+    }
+
+    let texts = [
+        "1979-05-27T07:32:00Z",
+        "1979-05-27T07:32:00.5+08:00",
+        "1979-05-27T07:32:00",
+        "1979-05-27",
+        "07:32:00",
+    ];
+    let content = format!("dates = [{}]\n", texts.join(", "));
+
+    let config: Config<String> = load("datetime_text.toml", &content).unwrap();
+    assert_eq!(config.dates, texts);
+
+    let config: Config<toml::value::Datetime> = load("datetime_typed.toml", &content).unwrap();
+    let typed: Vec<String> = config.dates.iter().map(ToString::to_string).collect();
+    assert_eq!(typed, texts);
+}

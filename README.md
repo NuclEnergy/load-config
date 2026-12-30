@@ -270,6 +270,11 @@ Notes about YAML support:
 - Complex YAML mapping keys are not supported
 - YAML aliases are not supported
 
+Notes about TOML support:
+
+- Dates and times load as text, such as `"1979-05-27T07:32:00Z"`, into a `String` or any type that deserializes from a string
+- `toml::value::Datetime` fields work too
+
 ## Public API
 
 The main entry point is `Loader`.

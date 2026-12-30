@@ -23,6 +23,9 @@ pub enum Value {
 pub(crate) type List = Vec<Value>;
 pub(crate) type Dict = Map<String, Value>;
 
+/// The `toml` crate hands a datetime to serde as a map with this single key.
+pub(crate) const TOML_DATETIME_KEY: &str = "$__toml_private_datetime";
+
 macro_rules! impl_from {
     ($variant:ident => $($ty:ty),+ $(,)?) => {
         $(
@@ -318,6 +321,12 @@ impl<'de> Deserialize<'de> for Value {
 
                 while let Some((key, value)) = map.next_entry::<String, Value>()? {
                     values.insert(key, value);
+                }
+
+                if values.len() == 1
+                    && let Some(datetime @ Value::String(_)) = values.get_mut(TOML_DATETIME_KEY)
+                {
+                    return Ok(std::mem::take(datetime));
                 }
 
                 Ok(Value::Dict(values))
