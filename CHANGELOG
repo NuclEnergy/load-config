@@ -17,6 +17,10 @@
 - `Error` has a new `Field` variant for conversion errors inside a map or list, and `Error::NotFound` holds the full path of the missing field
 - `null` for a required field is reported as an invalid type; it used to be reported as a missing field named after the type
 - TOML dates and times are strings in `Value`. They used to be a map with an internal key. `toml::value::Datetime` fields still work, except inside `#[serde(flatten)]` and untagged fields
+- Numbers with a fractional part are no longer rounded into integer fields: `3306.7` is an error, `3306.0` is still `3306`
+- Numbers too large for an integer field are always an error; some used to be clamped to the largest value
+- `true` and `false` no longer load into numeric fields
+- A list with more elements than the tuple or array it loads into is an error; the extra elements used to be dropped
 - An environment variable holding a number that does not print back identically, such as `1.10` or `1e10`, is kept as a string in `Value`. Plain numeric fields still parse it, but `#[serde(flatten)]` and untagged fields see a string
 - Integer fields no longer accept environment variables written as `3306.0` or `1e3`
 - Strings that contain a number or boolean can be loaded into numeric and boolean fields

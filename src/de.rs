@@ -22,7 +22,7 @@ impl<'de> de::Deserializer<'de> for Value {
             Self::Float(f) => visitor.visit_f64(f),
             Self::String(s) => visitor.visit_string(s),
             Self::Dict(map) => visitor.visit_map(MapAccess::new(map)),
-            Self::List(values) => visitor.visit_seq(SeqAccess::new(values)),
+            Self::List(values) => visit_list(values, visitor),
         }
     }
 
@@ -223,7 +223,7 @@ impl<'de> de::Deserializer<'de> for Value {
         V: de::Visitor<'de>,
     {
         match self {
-            Value::List(values) => visitor.visit_seq(SeqAccess::new(values)),
+            Value::List(values) => visit_list(values, visitor),
             other => Err(Error::Message(format!(
                 "invalid type for sequence: expected list, got {}",
                 other.kind()
@@ -305,6 +305,22 @@ impl<'de> de::Deserializer<'de> for Value {
         V: de::Visitor<'de>,
     {
         visitor.visit_unit()
+    }
+}
+
+/// Fails if the visitor leaves elements behind, as a tuple does with a longer list.
+fn visit_list<'de, V>(values: Vec<Value>, visitor: V) -> Result<V::Value, Error>
+where
+    V: de::Visitor<'de>,
+{
+    let len = values.len();
+    let mut access = SeqAccess::new(values);
+    let visited = visitor.visit_seq(&mut access)?;
+
+    if access.elements.len() == 0 {
+        Ok(visited)
+    } else {
+        Err(de::Error::invalid_length(len, &"fewer elements"))
     }
 }
 

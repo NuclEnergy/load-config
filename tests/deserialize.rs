@@ -186,17 +186,17 @@ fn errors_name_the_field() {
     assert_error::<Port>(
         "path_null.json",
         r#"{"port": null}"#,
-        "port: invalid type for u64: null",
+        "port: invalid type for u16: null",
     );
     assert_error::<HashMap<u16, u8>>(
         "path_key.json",
         r#"{"web": 1}"#,
-        "web: invalid type for u64",
+        "web: invalid type for u16",
     );
     assert_error::<HashMap<String, Port>>(
         "path_quoted.json",
         r#"{"example.com": {"port": "x"}}"#,
-        r#""example.com".port: invalid type for u64"#,
+        r#""example.com".port: invalid type for u16"#,
     );
 
     // There is no field to name at the top level.
@@ -230,6 +230,83 @@ fn missing_field_error_carries_the_full_path() {
     assert!(
         matches!(&err, Error::NotFound(path) if path == "web.ports[0].port"),
         "{err:?}"
+    );
+}
+
+#[test]
+fn numbers_are_never_rounded_or_clamped() {
+    assert_eq!(load::<u16>("whole.json", "3306.0").unwrap(), 3306);
+    assert_eq!(load::<i8>("whole_negative.json", "-128.0").unwrap(), -128);
+    assert_eq!(
+        load::<u64>("max_u64.json", "18446744073709551615").unwrap(),
+        u64::MAX
+    );
+    assert_eq!(
+        load::<i64>("min_i64.json", "-9223372036854775808").unwrap(),
+        i64::MIN
+    );
+
+    let fraction = "number with a fractional part";
+    let range = "out of range";
+    assert_error::<u16>(
+        "round_up.json",
+        "3306.7",
+        &format!("invalid type for u16: {fraction}"),
+    );
+    assert_error::<u64>(
+        "round_zero.json",
+        "-0.4",
+        &format!("invalid type for u64: {fraction}"),
+    );
+    assert_error::<u16>(
+        "negative.json",
+        "-1",
+        &format!("invalid type for u16: {range}"),
+    );
+    // One past i64::MAX, u64::MAX, and u128::MAX, which floats represent exactly.
+    assert_error::<i64>(
+        "over_i64.json",
+        "9223372036854775808.0",
+        &format!("invalid type for i64: {range}"),
+    );
+    assert_error::<u64>(
+        "over_u64.json",
+        "18446744073709551616.0",
+        &format!("invalid type for u64: {range}"),
+    );
+    assert_error::<u128>(
+        "over_u128.json",
+        "340282366920938463463374607431768211456.0",
+        &format!("invalid type for u128: {range}"),
+    );
+    assert_error::<i128>(
+        "over_i128.json",
+        "1e300",
+        &format!("invalid type for i128: {range}"),
+    );
+}
+
+#[test]
+fn booleans_are_not_numbers() {
+    assert_error::<u16>("bool_u16.json", "true", "invalid type for u16: boolean");
+    assert_error::<f64>("bool_f64.json", "true", "invalid type for f64: boolean");
+
+    // `DEBUG=1` is a common way to write a flag.
+    assert!(load::<bool>("one.json", "1").unwrap());
+    assert!(!load::<bool>("zero.json", "0").unwrap());
+}
+
+#[test]
+fn lists_must_have_the_length_of_the_tuple() {
+    assert_eq!(load::<(u8, u8)>("tuple.json", "[1, 2]").unwrap(), (1, 2));
+
+    assert_error::<(u8, u8)>("tuple_long.json", "[1, 2, 3]", "invalid length 3");
+    assert_error::<(u8, u8)>("tuple_short.json", "[1]", "invalid length 1");
+    assert_error::<[u8; 2]>("array_long.json", "[1, 2, 3]", "invalid length 3");
+    assert_error::<Vec<Storage>>(
+        "variant_long.json",
+        r#"[{"pair": [1, 2, 3]}]"#,
+        "[0].pair: invalid length 3",
     );
 }
 

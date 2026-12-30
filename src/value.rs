@@ -38,24 +38,6 @@ macro_rules! impl_from {
     };
 }
 
-macro_rules! impl_try_from_via {
-    ($target:ty, $via:ty) => {
-        impl TryFrom<Value> for $target {
-            type Error = Error;
-
-            fn try_from(value: Value) -> Result<Self, Self::Error> {
-                let intermediate: $via = value.try_into()?;
-                intermediate.try_into().map_err(|_| {
-                    Error::Message(format!(
-                        "invalid type for {}: out of range",
-                        stringify!($target)
-                    ))
-                })
-            }
-        }
-    };
-}
-
 impl_from!(Bool => bool);
 impl_from!(I64 => i8, i16, i32, i64);
 impl_from!(I128 => i128);
@@ -382,7 +364,6 @@ impl TryFrom<Value> for f64 {
 
     fn try_from(value: Value) -> Result<Self, Self::Error> {
         match value {
-            Value::Bool(bool) => Ok(if bool { 1.0 } else { 0.0 }),
             Value::I64(i64) => Ok(i64 as f64),
             Value::I128(i128) => Ok(i128 as f64),
             Value::U64(u64) => Ok(u64 as f64),
@@ -391,152 +372,6 @@ impl TryFrom<Value> for f64 {
             Value::String(string) => parse_text(&string, "f64"),
             other => Err(Error::Message(format!(
                 "invalid type for f64: {}",
-                other.kind()
-            ))),
-        }
-    }
-}
-
-impl TryFrom<Value> for i64 {
-    type Error = Error;
-
-    fn try_from(value: Value) -> Result<Self, Self::Error> {
-        match value {
-            Value::Bool(bool) => Ok(i64::from(bool)),
-            Value::I64(i64) => Ok(i64),
-            Value::I128(i128) => i128.try_into().map_err(|_| {
-                Error::Message("invalid type for i64: a signed 64 bit or less integer".to_string())
-            }),
-            Value::U64(u64) => u64.try_into().map_err(|_| {
-                Error::Message("invalid type for i64: a signed 64 bit or less integer".to_string())
-            }),
-            Value::U128(u128) => u128.try_into().map_err(|_| {
-                Error::Message("invalid type for i64: a signed 64 bit or less integer".to_string())
-            }),
-            Value::Float(f64) => {
-                if !f64.is_finite() {
-                    return Err(Error::Message(
-                        "invalid type for i64: non-finite float".to_string(),
-                    ));
-                }
-                let rounded = f64.round();
-                if rounded < i64::MIN as f64 || rounded > i64::MAX as f64 {
-                    return Err(Error::Message(
-                        "invalid type for i64: out of range".to_string(),
-                    ));
-                }
-                Ok(rounded as i64)
-            }
-            Value::String(string) => parse_text(&string, "i64"),
-            other => Err(Error::Message(format!(
-                "invalid type for i64: {}",
-                other.kind()
-            ))),
-        }
-    }
-}
-
-impl TryFrom<Value> for i128 {
-    type Error = Error;
-
-    fn try_from(value: Value) -> Result<Self, Self::Error> {
-        match value {
-            Value::Bool(bool) => Ok(i128::from(bool)),
-            Value::I64(i64) => Ok(i64.into()),
-            Value::I128(i128) => Ok(i128),
-            Value::U64(u64) => Ok(u64.into()),
-            Value::U128(u128) => u128.try_into().map_err(|_| {
-                Error::Message("invalid type for i128: an unsigned 128 bit integer".to_string())
-            }),
-            Value::Float(f64) => {
-                if !f64.is_finite() {
-                    return Err(Error::Message(
-                        "invalid type for i128: non-finite float".to_string(),
-                    ));
-                }
-                Ok(f64.round() as i128)
-            }
-            Value::String(string) => parse_text(&string, "i128"),
-            other => Err(Error::Message(format!(
-                "invalid type for i128: {}",
-                other.kind()
-            ))),
-        }
-    }
-}
-
-impl TryFrom<Value> for u64 {
-    type Error = Error;
-
-    fn try_from(value: Value) -> Result<Self, Self::Error> {
-        match value {
-            Value::Bool(bool) => Ok(bool.into()),
-            Value::I64(i64) => i64.try_into().map_err(|_| {
-                Error::Message("invalid type for u64: negative signed integer".to_string())
-            }),
-            Value::I128(i128) => i128.try_into().map_err(|_| {
-                Error::Message(
-                    "invalid type for u64: negative or too large signed integer".to_string(),
-                )
-            }),
-            Value::U64(u64) => Ok(u64),
-            Value::U128(u128) => u128
-                .try_into()
-                .map_err(|_| Error::Message("invalid type for u64: u128".to_string())),
-            Value::Float(f64) => {
-                if !f64.is_finite() {
-                    return Err(Error::Message(
-                        "invalid type for u64: non-finite float".to_string(),
-                    ));
-                }
-                let rounded = f64.round();
-                if rounded < 0.0 || rounded > u64::MAX as f64 {
-                    return Err(Error::Message(
-                        "invalid type for u64: out of range".to_string(),
-                    ));
-                }
-                Ok(rounded as u64)
-            }
-            Value::String(string) => parse_text(&string, "u64"),
-            other => Err(Error::Message(format!(
-                "invalid type for u64: {}",
-                other.kind()
-            ))),
-        }
-    }
-}
-
-impl TryFrom<Value> for u128 {
-    type Error = Error;
-
-    fn try_from(value: Value) -> Result<Self, Self::Error> {
-        match value {
-            Value::Bool(bool) => Ok(u128::from(bool)),
-            Value::I64(i64) => i64.try_into().map_err(|_| {
-                Error::Message("invalid type for u128: negative signed integer".to_string())
-            }),
-            Value::I128(i128) => i128.try_into().map_err(|_| {
-                Error::Message("invalid type for u128: negative signed integer".to_string())
-            }),
-            Value::U64(u64) => Ok(u64.into()),
-            Value::U128(u128) => Ok(u128),
-            Value::Float(f64) => {
-                if !f64.is_finite() {
-                    return Err(Error::Message(
-                        "invalid type for u128: non-finite float".to_string(),
-                    ));
-                }
-                let rounded = f64.round();
-                if rounded < 0.0 || rounded > u128::MAX as f64 {
-                    return Err(Error::Message(
-                        "invalid type for u128: out of range".to_string(),
-                    ));
-                }
-                Ok(rounded as u128)
-            }
-            Value::String(string) => parse_text(&string, "u128"),
-            other => Err(Error::Message(format!(
-                "invalid type for u128: {}",
                 other.kind()
             ))),
         }
@@ -562,32 +397,60 @@ impl TryFrom<Value> for f32 {
     }
 }
 
-impl TryFrom<Value> for isize {
-    type Error = Error;
+macro_rules! impl_try_from_for_integers {
+    ($($target:ident),+ $(,)?) => {
+        $(
+            impl TryFrom<Value> for $target {
+                type Error = Error;
 
-    fn try_from(value: Value) -> Result<Self, Self::Error> {
-        let int: i128 = value.try_into()?;
-        int.try_into()
-            .map_err(|_| Error::Message("invalid type for isize: out of range".to_string()))
-    }
+                fn try_from(value: Value) -> Result<Self, Self::Error> {
+                    let target = stringify!($target);
+
+                    match value {
+                        Value::I64(int) => int.try_into().ok(),
+                        Value::I128(int) => int.try_into().ok(),
+                        Value::U64(int) => int.try_into().ok(),
+                        Value::U128(int) => int.try_into().ok(),
+                        Value::Float(float) => return whole_number(float, target)?.try_into(),
+                        Value::String(string) => return parse_text(&string, target),
+                        other => {
+                            return Err(Error::Message(format!(
+                                "invalid type for {target}: {}",
+                                other.kind()
+                            )));
+                        }
+                    }
+                    .ok_or_else(|| {
+                        Error::Message(format!("invalid type for {target}: out of range"))
+                    })
+                }
+            }
+        )+
+    };
 }
 
-impl TryFrom<Value> for usize {
-    type Error = Error;
+impl_try_from_for_integers!(
+    i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, u128, usize
+);
 
-    fn try_from(value: Value) -> Result<Self, Self::Error> {
-        let int: u128 = value.try_into()?;
-        int.try_into()
-            .map_err(|_| Error::Message("invalid type for usize: out of range".to_string()))
-    }
+/// Converts a float such as `3306.0` to an integer, refusing to round.
+fn whole_number(float: f64, target: &str) -> Result<Value, Error> {
+    let problem = if !float.is_finite() {
+        "non-finite float"
+    } else if float.fract() != 0.0 {
+        "number with a fractional part"
+    } else if float < i128::MIN as f64 || float >= u128::MAX as f64 {
+        "out of range"
+    } else if float < 0.0 {
+        return Ok(Value::I128(float as i128));
+    } else {
+        return Ok(Value::U128(float as u128));
+    };
+
+    Err(Error::Message(format!(
+        "invalid type for {target}: {problem}"
+    )))
 }
-
-impl_try_from_via!(i8, i64);
-impl_try_from_via!(i16, i64);
-impl_try_from_via!(i32, i64);
-impl_try_from_via!(u8, u64);
-impl_try_from_via!(u16, u64);
-impl_try_from_via!(u32, u64);
 
 #[cfg(test)]
 mod tests {
