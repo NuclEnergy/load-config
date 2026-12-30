@@ -480,13 +480,12 @@ fn whole_number(float: f64, target: &str) -> Result<Value, Error> {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
-
     use super::*;
 
+    #[cfg(feature = "json")]
     #[test]
     fn deserialize_value_keeps_plain_map_before_resolution() {
-        let json = json!({
+        let json = serde_json::json!({
             "config": {
                 "$path": "tests/database.json"
             }
@@ -518,6 +517,7 @@ mod tests {
         assert!(msg.contains("special member $path expects a string value"));
     }
 
+    #[cfg(feature = "json")]
     #[test]
     fn resolve_specials_recursively_resolves_special_path() {
         let value = Value::Dict(Map::from([(

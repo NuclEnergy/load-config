@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use load_config::{Format, Loader, Value};
+use load_config::{Format, Loader};
 
 type Ports = HashMap<String, u16>;
 
@@ -38,7 +38,7 @@ fn entry_points_accept_owned_and_borrowed_strings() {
     assert!(Loader::new().str("1", Format::Json).load::<u8>().is_ok());
     assert_eq!(
         Loader::load_value_from_str("1", Format::Json).unwrap(),
-        Value::U64(1)
+        load_config::Value::U64(1)
     );
 }
 
@@ -48,9 +48,10 @@ fn entry_points_accept_owned_and_borrowed_strings() {
 fn directives_in_a_string_are_relative_to_the_working_directory() {
     let content = r#"{"$path": "tests/database.json"}"#;
 
-    let database: HashMap<String, Value> = Loader::load_str(content, Format::Json).unwrap();
+    let database: HashMap<String, load_config::Value> =
+        Loader::load_str(content, Format::Json).unwrap();
 
-    assert_eq!(database["port"], Value::U64(3306));
+    assert_eq!(database["port"], load_config::Value::U64(3306));
 }
 
 #[cfg(feature = "json")]

@@ -11,6 +11,16 @@ pub enum Format {
     Yaml,
 }
 
+// Without any format, only plain text can be loaded and nothing is parsed.
+#[cfg_attr(
+    not(any(
+        feature = "json",
+        feature = "json5",
+        feature = "toml",
+        feature = "yaml"
+    )),
+    allow(dead_code, unused_variables)
+)]
 impl Format {
     /// `extension` must be lowercase.
     pub(crate) fn from_extension(extension: &str) -> Option<Self> {
