@@ -20,6 +20,7 @@
 - Numbers with a fractional part are no longer rounded into integer fields: `3306.7` is an error, `3306.0` is still `3306`
 - Numbers too large for an integer field are always an error; some used to be clamped to the largest value
 - YAML files with several documents, merge keys (`<<`), or a value that does not match its tag are errors. The extra documents and the value used to be dropped, and `<<` was loaded as an ordinary field
+- A YAML file whose aliases copy more than about 1 MB of data is an error; a file of 330 bytes used to be able to take gigabytes of memory
 - `true` and `false` no longer load into numeric fields
 - A list with more elements than the tuple or array it loads into is an error; the extra elements used to be dropped
 - An unquoted decimal number no longer loads into a string field: `version = 1.10` used to become `"1.1"`. Put it in quotes

@@ -269,7 +269,7 @@ Notes about YAML support:
 - Relative `$path` references inside YAML files are resolved relative to the YAML file location
 - Complex YAML mapping keys are not supported
 - Anchors and aliases are supported, but merge keys (`<<`) are an error
-- Every alias copies its anchor, so nested aliases can grow a small file into gigabytes. Do not load YAML from untrusted sources
+- Every alias copies its anchor. A file whose aliases copy more than about 1 MB in total is an error, so that a small file cannot use up the memory
 - A file must contain a single YAML document
 - A value that does not match its tag, such as `!!int abc`, is an error
 

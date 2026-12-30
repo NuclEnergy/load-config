@@ -95,6 +95,34 @@ fn aliases_repeat_the_anchored_value() {
 }
 
 #[test]
+fn aliases_that_expand_too_much_return_error() {
+    let expected = "its aliases expand to too much data";
+
+    // Each level repeats the previous one ten times: 10^50 nodes from 2 KB.
+    let mut nested = "a0: &a0 [x]\n".to_string();
+    for level in 1..50 {
+        let previous = vec![format!("*a{}", level - 1); 10].join(", ");
+        nested += &format!("a{level}: &a{level} [{previous}]\n");
+    }
+    assert_error("bomb_nested.yaml", &nested, expected);
+
+    // A single long text repeated many times.
+    let long = format!(
+        "text: &t {}\nlist: [{}]\n",
+        "x".repeat(10_000),
+        "*t, ".repeat(200)
+    );
+    assert_error("bomb_text.yaml", &long, expected);
+
+    // A shared block used by a thousand entries is ordinary.
+    let shared = format!(
+        "base: &b {{host: localhost, port: 5432, tags: [a, b, c]}}\nlist: [{}]\n",
+        "*b, ".repeat(1000)
+    );
+    assert!(Loader::load_value_from_path(write_file("shared.yaml", &shared)).is_ok());
+}
+
+#[test]
 fn empty_file_and_yml_extension() {
     assert_eq!(load::<Option<u8>>("empty.yaml", "").unwrap(), None);
     assert_eq!(load::<u8>("short.yml", "7").unwrap(), 7);

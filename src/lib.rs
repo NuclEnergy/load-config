@@ -14,6 +14,8 @@ pub mod loader;
 mod map;
 mod special;
 mod value;
+#[cfg(feature = "yaml")]
+mod yaml;
 
 pub use error::Error;
 pub use loader::Loader;
