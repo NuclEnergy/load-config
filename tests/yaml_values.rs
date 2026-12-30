@@ -63,7 +63,7 @@ fn multiple_documents_return_error() {
     assert_error(
         "documents.yaml",
         "a: 1\n---\nb: 2\n",
-        "multiple YAML documents in one file are not supported",
+        "multiple YAML documents are not supported",
     );
 
     // Document markers around a single document are fine.

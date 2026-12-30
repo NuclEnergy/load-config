@@ -10,6 +10,7 @@
 
 mod de;
 pub mod error;
+mod format;
 pub mod loader;
 mod map;
 mod special;
@@ -18,5 +19,6 @@ mod value;
 mod yaml;
 
 pub use error::Error;
+pub use format::Format;
 pub use loader::Loader;
 pub use value::Value;

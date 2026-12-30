@@ -1,11 +1,11 @@
-use std::{collections::HashMap, path::Path};
+use std::collections::HashMap;
 
 use yaml_rust2::{
     Event, Yaml, YamlLoader,
     parser::{EventReceiver, Parser},
 };
 
-use crate::{Error, map::Map, value::Value};
+use crate::{Error, format::Format, map::Map, value::Value};
 
 /// Limit on the data copied by aliases, counted as one per node plus its text length.
 /// Without it, a few hundred bytes of nested aliases expand to gigabytes.
@@ -55,13 +55,8 @@ impl EventReceiver for AliasCopies {
     }
 }
 
-pub(crate) fn load_yaml_value(content: &str, path: &Path) -> Result<Value, Error> {
-    let parse_error = |err| {
-        Error::Message(format!(
-            "failed to parse YAML from {}: {err}",
-            path.display()
-        ))
-    };
+pub(crate) fn parse(content: &str, origin: &str) -> Result<Value, Error> {
+    let parse_error = |err| Format::Yaml.parse_error(origin, err);
 
     // The loader copies the anchored value for every alias, so check the size first.
     if content.contains('*') {
@@ -72,8 +67,7 @@ pub(crate) fn load_yaml_value(content: &str, path: &Path) -> Result<Value, Error
 
         if copies.total > MAX_ALIAS_COPIES {
             return Err(Error::Message(format!(
-                "failed to load YAML from {}: its aliases expand to too much data",
-                path.display()
+                "failed to load YAML from {origin}: its aliases expand to too much data"
             )));
         }
     }
@@ -86,19 +80,14 @@ pub(crate) fn load_yaml_value(content: &str, path: &Path) -> Result<Value, Error
 
         if docs.next().is_some() {
             return Err(Error::Message(
-                "multiple YAML documents in one file are not supported".to_string(),
+                "multiple YAML documents are not supported".to_string(),
             ));
         }
 
         doc.map_or(Ok(Value::None), yaml_to_value)
     };
 
-    convert().map_err(|err| {
-        Error::Message(format!(
-            "failed to convert YAML from {}: {err}",
-            path.display()
-        ))
-    })
+    convert().map_err(|err| Error::Message(format!("failed to convert YAML from {origin}: {err}")))
 }
 
 fn yaml_to_value(yaml: Yaml) -> Result<Value, Error> {

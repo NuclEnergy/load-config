@@ -10,6 +10,7 @@ A flexible configuration loader for Rust that supports loading typed configs fro
 - Load config from:
   - files
   - environment variables
+  - strings
 - Resolve inline special directives:
   - `$path`
   - `$glob`
@@ -304,14 +305,25 @@ let config = Loader::load_path::<MyConfig>("config.toml")?;
 let config = Loader::load_env::<MyConfig>("APP_CONFIG")?;
 ```
 
+### Load from a string
+
+Useful for tests and for defaults that are embedded in the program:
+
+```rust
+use load_config::{Format, Loader};
+
+let config = Loader::load_str::<MyConfig>(include_str!("default.toml"), Format::Toml)?;
+```
+
 ### Load into an intermediate value tree
 
 ```rust
 let value = Loader::load_value_from_path("config.toml")?;
 let value = Loader::load_value_from_env("APP_CONFIG")?;
+let value = Loader::load_value_from_str("port = 3306", Format::Toml)?;
 ```
 
-Both return a `load_config::Value`. A `$env` directive whose variable is not set appears in it as `Value::UnsetEnv`.
+All of them return a `load_config::Value`. A `$env` directive whose variable is not set appears in it as `Value::UnsetEnv`.
 
 ### Load a plain text file
 
@@ -326,6 +338,7 @@ let loader = Loader::new();
 
 let config = loader.path("config.toml").load::<MyConfig>()?;
 let config = loader.env("APP_CONFIG").load::<MyConfig>()?;
+let config = loader.str("port = 3306", Format::Toml).load::<MyConfig>()?;
 let pem = loader.text("certs/server.pem").load::<String>()?;
 ```
 
@@ -390,6 +403,8 @@ For example:
 - it resolves to `tests/database.json`
 
 The same rule applies to YAML files.
+
+Directives in an environment variable or in a string passed to `load_str` have no containing file. Their relative paths are resolved from the process working directory.
 
 This makes configuration composition predictable and portable.
 

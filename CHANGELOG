@@ -5,6 +5,7 @@
 ### Added
 
 - `$glob` special directive that loads every matching file into a list, sorted by file name
+- `Loader::load_str`, `Loader::load_value_from_str` and `Loader::str` load a string in a given `Format`
 - `$default` next to `$env` provides a value for when the variable is not set
 - `Value` is now exported, so the result of `load_value_*` can be named and matched on
 - Conversion errors name the field, as in `web.ports[1].port: invalid type for u16: out of range`
