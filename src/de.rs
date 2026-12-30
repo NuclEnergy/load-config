@@ -1,10 +1,7 @@
-use std::collections::VecDeque;
-
-use serde_core::de;
+use serde_core::de::{self, IntoDeserializer, value::StrDeserializer};
 
 use crate::{
     Error,
-    map::Map,
     value::{Dict, Value},
 };
 
@@ -163,7 +160,8 @@ impl<'de> de::Deserializer<'de> for Value {
                 visitor.visit_byte_buf(bytes)
             }
             other => Err(Error::Message(format!(
-                "invalid type for bytes: expected string or sequence, got {other}"
+                "invalid type for bytes: expected string or sequence, got {}",
+                other.kind()
             ))),
         }
     }
@@ -192,7 +190,8 @@ impl<'de> de::Deserializer<'de> for Value {
         match self {
             Value::None => visitor.visit_unit(),
             other => Err(Error::Message(format!(
-                "invalid type for unit: expected none, got {other}"
+                "invalid type for unit: expected none, got {}",
+                other.kind()
             ))),
         }
     }
@@ -226,7 +225,8 @@ impl<'de> de::Deserializer<'de> for Value {
         match self {
             Value::List(values) => visitor.visit_seq(SeqAccess::new(values)),
             other => Err(Error::Message(format!(
-                "invalid type for sequence: expected list, got {other}"
+                "invalid type for sequence: expected list, got {}",
+                other.kind()
             ))),
         }
     }
@@ -257,7 +257,8 @@ impl<'de> de::Deserializer<'de> for Value {
         match self {
             Value::Dict(map) => visitor.visit_map(MapAccess::new(map)),
             other => Err(Error::Message(format!(
-                "invalid type for map: expected dict, got {other}"
+                "invalid type for map: expected dict, got {}",
+                other.kind()
             ))),
         }
     }
@@ -277,17 +278,13 @@ impl<'de> de::Deserializer<'de> for Value {
     fn deserialize_enum<V>(
         self,
         name: &'static str,
-        variants: &'static [&'static str],
+        _variants: &'static [&'static str],
         visitor: V,
     ) -> Result<V::Value, Self::Error>
     where
         V: de::Visitor<'de>,
     {
-        visitor.visit_enum(EnumAccess {
-            value: self,
-            name,
-            variants,
-        })
+        visitor.visit_enum(EnumAccess { value: self, name })
     }
 
     fn deserialize_identifier<V>(self, visitor: V) -> Result<V::Value, Self::Error>
@@ -305,33 +302,16 @@ impl<'de> de::Deserializer<'de> for Value {
     }
 }
 
-struct StrDeserializer<'a>(&'a str);
-
-impl<'de, 'a> de::Deserializer<'de> for StrDeserializer<'a> {
-    type Error = Error;
-
-    #[inline]
-    fn deserialize_any<V: de::Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
-        visitor.visit_str(self.0)
-    }
-
-    serde_core::forward_to_deserialize_any! {
-        bool i8 i16 i32 i64 i128
-        u8 u16 u32 u64 u128
-        f32 f64 char str string seq
-        bytes byte_buf map struct unit enum newtype_struct
-        identifier ignored_any unit_struct tuple_struct tuple option
-    }
-}
-
 struct MapAccess {
-    elements: VecDeque<(String, Value)>,
+    entries: <Dict as IntoIterator>::IntoIter,
+    value: Option<Value>,
 }
 
 impl MapAccess {
-    fn new(map: Map<String, Value>) -> Self {
+    fn new(map: Dict) -> Self {
         Self {
-            elements: map.into_iter().collect(),
+            entries: map.into_iter(),
+            value: None,
         }
     }
 }
@@ -343,28 +323,28 @@ impl<'de> de::MapAccess<'de> for MapAccess {
     where
         K: de::DeserializeSeed<'de>,
     {
-        if let Some((key_s, _)) = self.elements.front() {
-            let key_de = StrDeserializer(key_s);
-            let key = seed.deserialize(key_de)?;
-            Ok(Some(key))
-        } else {
-            Ok(None)
-        }
+        let Some((key, value)) = self.entries.next() else {
+            return Ok(None);
+        };
+
+        self.value = Some(value);
+        // Going through `Value` lets keys be numbers, booleans, enums and newtypes.
+        seed.deserialize(Value::String(key)).map(Some)
     }
 
     fn next_value_seed<V>(&mut self, seed: V) -> Result<V::Value, Self::Error>
     where
         V: de::DeserializeSeed<'de>,
     {
-        let (_key, value) = self
-            .elements
-            .pop_front()
+        let value = self
+            .value
+            .take()
             .ok_or_else(|| Error::Message("missing map value".to_string()))?;
         seed.deserialize(value)
     }
 
     fn size_hint(&self) -> Option<usize> {
-        Some(self.elements.len())
+        Some(self.entries.len())
     }
 }
 
@@ -405,33 +385,6 @@ impl<'de> de::SeqAccess<'de> for SeqAccess {
 struct EnumAccess {
     value: Value,
     name: &'static str,
-    variants: &'static [&'static str],
-}
-
-impl EnumAccess {
-    fn variant_deserializer(&self, name: &str) -> Result<StrDeserializer<'_>, Error> {
-        self.variants
-            .iter()
-            .find(|&&s| s == name)
-            .map(|&s| StrDeserializer(s))
-            .ok_or_else(|| {
-                Error::Message(format!(
-                    "enum {} does not have variant constructor {}",
-                    self.name, name
-                ))
-            })
-    }
-
-    fn table_deserializer(&self, table: &Dict) -> Result<StrDeserializer<'_>, Error> {
-        if table.len() == 1 {
-            self.variant_deserializer(table.iter().next().unwrap().0)
-        } else {
-            Err(Error::Message(format!(
-                "value of enum {} should be represented by either string or table with exactly one key",
-                self.name
-            )))
-        }
-    }
 }
 
 impl<'de> de::EnumAccess<'de> for EnumAccess {
@@ -442,19 +395,23 @@ impl<'de> de::EnumAccess<'de> for EnumAccess {
     where
         V: de::DeserializeSeed<'de>,
     {
-        let value = {
-            let deserializer = match self.value {
-                Value::String(ref s) => self.variant_deserializer(s),
-                Value::Dict(ref t) => self.table_deserializer(t),
-                _ => Err(Error::Message(format!(
-                    "value of enum {} should be represented by either string or table with exactly one key",
-                    self.name
-                ))),
-            }?;
-            seed.deserialize(deserializer)?
-        };
+        let variant = match &self.value {
+            Value::String(name) => Some(name),
+            Value::Dict(table) if table.len() == 1 => table.keys().next(),
+            _ => None,
+        }
+        .ok_or_else(|| {
+            Error::Message(format!(
+                "value of enum {} should be represented by either string or table with exactly one key",
+                self.name
+            ))
+        })?;
 
-        Ok((value, self))
+        // Unknown names are left to serde, which knows about `#[serde(other)]`.
+        let deserializer: StrDeserializer<'_, Error> = variant.as_str().into_deserializer();
+        let variant = seed.deserialize(deserializer)?;
+
+        Ok((variant, self))
     }
 }
 

@@ -1,5 +1,28 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- `Value` is now exported, so the result of `load_value_*` can be named and matched on
+- Map keys can be numbers, booleans, enums, and newtypes
+- `#[serde(other)]` enum variants work
+
+### Changed
+
+- `$path`, `$env` or `$text` next to other fields in the same object is now an error; it used to be silently ignored
+- An environment variable holding a number that does not print back identically, such as `1.10` or `1e10`, is kept as a string in `Value`. Plain numeric fields still parse it, but `#[serde(flatten)]` and untagged fields see a string
+- Integer fields no longer accept environment variables written as `3306.0` or `1e3`
+- Strings that contain a number or boolean can be loaded into numeric and boolean fields
+
+### Fixed
+
+- Circular `$path` and `$env` references return an error instead of overflowing the stack
+- String fields receive the exact text of an environment variable; `1.10` used to become `1.1`
+- Environment variables with characters such as full-width spaces or joined emoji no longer fail to load
+- Type errors, TOML syntax errors, and non-UTF-8 environment variable errors no longer print the configuration value, which may be a secret
+- `Loader::path`, `Loader::env` and `Loader::text` accept string literals, as the README shows
+
 ## [0.2.0] - 2026-11-09
 
 ### Added

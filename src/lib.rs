@@ -17,3 +17,4 @@ mod value;
 
 pub use error::Error;
 pub use loader::Loader;
+pub use value::Value;

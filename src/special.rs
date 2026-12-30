@@ -1,4 +1,7 @@
-use std::path::{Path, PathBuf};
+use std::{
+    env::VarError,
+    path::{Path, PathBuf},
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -32,24 +35,63 @@ impl<'a> Special<'a> {
     }
 
     pub(crate) fn load_value(&self) -> Result<Value, Error> {
-        self.load_value_with_base(None)
+        self.load_value_within(None, &mut Vec::new())
     }
 
-    pub(crate) fn load_value_with_base(&self, base_dir: Option<&Path>) -> Result<Value, Error> {
+    /// `chain` names the files and environment variables being loaded, outermost first.
+    pub(crate) fn load_value_within(
+        &self,
+        base_dir: Option<&Path>,
+        chain: &mut Vec<String>,
+    ) -> Result<Value, Error> {
         match self {
-            Self::Path(path) => load_value_from_path(path, base_dir),
-            Self::Env(name) => load_value_from_env(name),
+            Self::Path(path) => load_value_from_path(path, base_dir, chain),
+            Self::Env(name) => load_value_from_env(name, chain),
             Self::Text(path) => load_text_from_path(path, base_dir),
         }
     }
 }
 
-fn load_value_from_env(name: &str) -> Result<Value, Error> {
+fn load_value_from_env(name: &str, chain: &mut Vec<String>) -> Result<Value, Error> {
     let value = std::env::var(name).map_err(|err| {
-        Error::Message(format!("failed to read environment variable {name}: {err}"))
+        // `VarError::NotUnicode` prints the value, which may be a secret.
+        let reason = match err {
+            VarError::NotPresent => "environment variable not found",
+            VarError::NotUnicode(_) => "value is not valid UTF-8",
+        };
+        Error::Message(format!(
+            "failed to read environment variable {name}: {reason}"
+        ))
     })?;
 
-    parse_string_like_value(&value)?.resolve_specials(None)
+    resolve_source(
+        parse_string_like_value(&value),
+        None,
+        format!("$env {name}"),
+        chain,
+    )
+}
+
+/// Resolves the directives inside a loaded source, rejecting a source that is
+/// already being loaded further up the chain.
+fn resolve_source(
+    value: Value,
+    base_dir: Option<&Path>,
+    source: String,
+    chain: &mut Vec<String>,
+) -> Result<Value, Error> {
+    if let Some(start) = chain.iter().position(|active| *active == source) {
+        return Err(Error::Message(format!(
+            "circular reference: {} -> {source}",
+            chain[start..].join(" -> ")
+        )));
+    }
+
+    chain.push(source);
+    let resolved = value.resolve_within(base_dir, chain)?;
+    chain.pop();
+
+    Ok(resolved)
 }
 
 /// Text content is a leaf: it is neither parsed nor scanned for directives.
@@ -66,7 +108,11 @@ fn read_file(path: &Path, base_dir: Option<&Path>) -> Result<(PathBuf, String), 
     Ok((resolved, content))
 }
 
-fn load_value_from_path(path: &Path, base_dir: Option<&Path>) -> Result<Value, Error> {
+fn load_value_from_path(
+    path: &Path,
+    base_dir: Option<&Path>,
+    chain: &mut Vec<String>,
+) -> Result<Value, Error> {
     let (resolved, content) = read_file(path, base_dir)?;
 
     let ext = resolved
@@ -118,8 +164,9 @@ fn load_value_from_path(path: &Path, base_dir: Option<&Path>) -> Result<Value, E
             {
                 toml::from_str::<Value>(&content).map_err(|err| {
                     Error::Message(format!(
-                        "failed to parse TOML from {}: {err}",
-                        resolved.display()
+                        "failed to parse TOML from {}: {}",
+                        resolved.display(),
+                        describe_toml_error(&err, &content)
                     ))
                 })?
             }
@@ -158,7 +205,28 @@ fn load_value_from_path(path: &Path, base_dir: Option<&Path>) -> Result<Value, E
         }
     };
 
-    value.resolve_specials(current_base_dir)
+    // The same file can be reached through different relative paths or symlinks.
+    let source = std::fs::canonicalize(&resolved)
+        .unwrap_or_else(|_| resolved.clone())
+        .display()
+        .to_string();
+
+    resolve_source(value, current_base_dir, source, chain)
+}
+
+/// The error's own `Display` prints the offending source line, which may be a secret.
+#[cfg(feature = "toml")]
+fn describe_toml_error(err: &toml::de::Error, content: &str) -> String {
+    let message = err.message();
+
+    match err.span().and_then(|span| content.get(..span.start)) {
+        Some(before) => {
+            let line = before.matches('\n').count() + 1;
+            let column = before.chars().rev().take_while(|ch| *ch != '\n').count() + 1;
+            format!("{message} at line {line} column {column}")
+        }
+        None => message.to_string(),
+    }
 }
 
 fn resolve_path(path: &Path, base_dir: Option<&Path>) -> PathBuf {
@@ -171,21 +239,24 @@ fn resolve_path(path: &Path, base_dir: Option<&Path>) -> PathBuf {
     }
 }
 
+/// Parses JSON, falling back to the verbatim text.
+///
+/// A number or boolean that would not print back as the original text, such as
+/// `1.10` or `1e10`, also stays text: it may be a version or a password. Numeric
+/// and boolean fields parse it on demand.
 #[cfg(feature = "json")]
-fn parse_string_like_value(value: &str) -> Result<Value, Error> {
-    if let Ok(parsed) = serde_json::from_str::<Value>(value) {
-        return Ok(parsed);
+fn parse_string_like_value(value: &str) -> Value {
+    match serde_json::from_str::<Value>(value) {
+        Ok(parsed @ (Value::None | Value::String(_) | Value::Dict(_) | Value::List(_))) => parsed,
+        Ok(scalar) if scalar.to_string() == value => scalar,
+        _ => Value::String(value.to_owned()),
     }
-
-    let quoted = format!("{value:?}");
-    serde_json::from_str::<Value>(&quoted)
-        .map_err(|err| Error::Message(format!("failed to deserialize special value: {err}")))
 }
 
 /// Without JSON support an environment variable can only be taken verbatim.
 #[cfg(not(feature = "json"))]
-fn parse_string_like_value(value: &str) -> Result<Value, Error> {
-    Ok(Value::String(value.to_owned()))
+fn parse_string_like_value(value: &str) -> Value {
+    Value::String(value.to_owned())
 }
 
 #[cfg(feature = "yaml")]

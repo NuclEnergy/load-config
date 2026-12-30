@@ -154,6 +154,10 @@ then the resolved result can deserialize as:
 }
 ```
 
+- Objects, arrays, and quoted strings are parsed as JSON when the `json` feature is enabled
+- `String` fields receive the exact text, so a version `1.10` or a password `1e10` is not changed
+- Numeric and boolean fields parse the text
+
 ### `$text`
 
 Use `$text` to replace the current node with the contents of a UTF-8 text file as a string. The file extension does not matter, so it works for `.pem`, `.crt`, `.key`, or files with no extension.
@@ -179,6 +183,9 @@ Input:
 ### Nested Composition
 
 Special directives can be nested and are resolved recursively.
+
+- A directive must be the only field in its object. Any other field next to it is an error
+- A file or environment variable that ends up loading itself returns a `circular reference` error
 
 For example:
 
@@ -249,6 +256,8 @@ let value = Loader::load_value_from_path("config.toml")?;
 let value = Loader::load_value_from_env("APP_CONFIG")?;
 ```
 
+Both return a `load_config::Value`.
+
 ### Load a plain text file
 
 ```rust
@@ -298,13 +307,16 @@ Common errors include:
 - unsupported extension
 - parse failures
 - invalid special directive shape
+- circular references
 - missing environment variables
 - type conversion failures during deserialization
 - unsupported YAML constructs such as complex mapping keys or aliases
 
+Type and syntax errors name the kind of value that was found, not the value itself, so that secrets do not end up in logs. Two exceptions: an unknown enum variant is quoted, and custom `Deserialize` implementations write their own messages.
+
 ## Relative Path Resolution
 
-When using `$path` inside a loaded file, relative paths are resolved relative to the file that contains the directive, not the process working directory.
+When using `$path` or `$text` inside a loaded file, relative paths are resolved relative to the file that contains the directive, not the process working directory.
 
 For example:
 

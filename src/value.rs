@@ -150,12 +150,20 @@ impl Value {
     }
 
     pub fn resolve_specials(self, base_dir: Option<&Path>) -> Result<Self, Error> {
+        self.resolve_within(base_dir, &mut Vec::new())
+    }
+
+    pub(crate) fn resolve_within(
+        self,
+        base_dir: Option<&Path>,
+        chain: &mut Vec<String>,
+    ) -> Result<Self, Error> {
         match self {
-            Self::Dict(dict) => Self::resolve_dict_specials(dict, base_dir),
+            Self::Dict(dict) => Self::resolve_dict_specials(dict, base_dir, chain),
             Self::List(list) => {
                 let mut resolved = Vec::with_capacity(list.len());
                 for value in list {
-                    resolved.push(value.resolve_specials(base_dir)?);
+                    resolved.push(value.resolve_within(base_dir, chain)?);
                 }
                 Ok(Self::List(resolved))
             }
@@ -163,38 +171,64 @@ impl Value {
         }
     }
 
-    fn resolve_dict_specials(dict: Dict, base_dir: Option<&Path>) -> Result<Self, Error> {
-        if dict.len() == 1 {
-            let mut iter = dict.into_iter();
-            let (key, value) = iter.next().expect("dict length checked above");
+    fn resolve_dict_specials(
+        dict: Dict,
+        base_dir: Option<&Path>,
+        chain: &mut Vec<String>,
+    ) -> Result<Self, Error> {
+        let is_alone = dict.len() == 1;
+        let mut resolved = Map::default();
 
-            if Special::is_special_key(&key) {
-                let Value::String(raw) = value else {
-                    return Err(Error::Message(format!(
-                        "special member {key} expects a string value"
-                    )));
-                };
-
-                return match key.as_str() {
-                    "$path" => Special::new_path(&raw).load_value_with_base(base_dir),
-                    "$env" => Special::new_env(&raw).load_value(),
-                    "$text" => Special::new_text(&raw).load_value_with_base(base_dir),
-                    _ => unreachable!("checked by is_special_key"),
-                };
+        for (key, value) in dict {
+            if !Special::is_special_key(&key) {
+                resolved.insert(key, value.resolve_within(base_dir, chain)?);
+                continue;
             }
 
-            let mut resolved = Map::default();
-            resolved.insert(key, value.resolve_specials(base_dir)?);
-            return Ok(Self::Dict(resolved));
-        }
+            if !is_alone {
+                return Err(Error::Message(format!(
+                    "special member {key} cannot be combined with other members"
+                )));
+            }
 
-        let mut resolved = Map::default();
-        for (key, value) in dict {
-            resolved.insert(key, value.resolve_specials(base_dir)?);
+            let Value::String(raw) = value else {
+                return Err(Error::Message(format!(
+                    "special member {key} expects a string value"
+                )));
+            };
+
+            let special = match key.as_str() {
+                "$path" => Special::new_path(&raw),
+                "$env" => Special::new_env(&raw),
+                "$text" => Special::new_text(&raw),
+                _ => unreachable!("checked by is_special_key"),
+            };
+            return special.load_value_within(base_dir, chain);
         }
 
         Ok(Self::Dict(resolved))
     }
+
+    /// Names the kind of value for error messages, which must not reveal the value itself.
+    pub(crate) fn kind(&self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Bool(_) => "boolean",
+            Self::I64(_) | Self::I128(_) | Self::U64(_) | Self::U128(_) => "integer",
+            Self::Float(_) => "float",
+            Self::String(_) => "string",
+            Self::Dict(_) => "map",
+            Self::List(_) => "sequence",
+        }
+    }
+}
+
+fn parse_text<T: std::str::FromStr>(text: &str, target: &str) -> Result<T, Error> {
+    text.trim().parse().map_err(|_| {
+        Error::Message(format!(
+            "invalid type for {target}: string that is not a valid {target}"
+        ))
+    })
 }
 
 impl<'de> Deserialize<'de> for Value {
@@ -304,9 +338,7 @@ impl TryFrom<Value> for bool {
             Value::U64(u64) => Ok(u64 != 0),
             Value::U128(u128) => Ok(u128 != 0),
             Value::Float(f64) => Ok(f64 != 0.0),
-            Value::String(string) => {
-                Err(Error::Message(format!("invalid type for bool: {string}")))
-            }
+            Value::String(string) => parse_text(&string, "bool"),
             Value::None => Err(Error::NotFound("bool".to_string())),
             Value::Dict(_) => Err(Error::Message("invalid type for bool: dict".to_string())),
             Value::List(_) => Err(Error::Message("invalid type for bool: list".to_string())),
@@ -346,7 +378,7 @@ impl TryFrom<Value> for f64 {
             Value::U64(u64) => Ok(u64 as f64),
             Value::U128(u128) => Ok(u128 as f64),
             Value::Float(f64) => Ok(f64),
-            Value::String(string) => Err(Error::Message(format!("invalid type for f64: {string}"))),
+            Value::String(string) => parse_text(&string, "f64"),
             Value::None => Err(Error::NotFound("f64".to_string())),
             Value::Dict(_) => Err(Error::Message("invalid type for f64: map".to_string())),
             Value::List(_) => Err(Error::Message("invalid type for f64: sequence".to_string())),
@@ -384,7 +416,7 @@ impl TryFrom<Value> for i64 {
                 }
                 Ok(rounded as i64)
             }
-            Value::String(string) => Err(Error::Message(format!("invalid type for i64: {string}"))),
+            Value::String(string) => parse_text(&string, "i64"),
             Value::None => Err(Error::NotFound("i64".to_string())),
             Value::Dict(_) => Err(Error::Message("invalid type for i64: map".to_string())),
             Value::List(_) => Err(Error::Message("invalid type for i64: sequence".to_string())),
@@ -412,9 +444,7 @@ impl TryFrom<Value> for i128 {
                 }
                 Ok(f64.round() as i128)
             }
-            Value::String(string) => {
-                Err(Error::Message(format!("invalid type for i128: {string}")))
-            }
+            Value::String(string) => parse_text(&string, "i128"),
             Value::None => Err(Error::NotFound("i128".to_string())),
             Value::Dict(_) => Err(Error::Message("invalid type for i128: map".to_string())),
             Value::List(_) => Err(Error::Message(
@@ -456,7 +486,7 @@ impl TryFrom<Value> for u64 {
                 }
                 Ok(rounded as u64)
             }
-            Value::String(string) => Err(Error::Message(format!("invalid type for u64: {string}"))),
+            Value::String(string) => parse_text(&string, "u64"),
             Value::None => Err(Error::NotFound("u64".to_string())),
             Value::Dict(_) => Err(Error::Message("invalid type for u64: map".to_string())),
             Value::List(_) => Err(Error::Message("invalid type for u64: sequence".to_string())),
@@ -492,9 +522,7 @@ impl TryFrom<Value> for u128 {
                 }
                 Ok(rounded as u128)
             }
-            Value::String(string) => {
-                Err(Error::Message(format!("invalid type for u128: {string}")))
-            }
+            Value::String(string) => parse_text(&string, "u128"),
             Value::None => Err(Error::NotFound("u128".to_string())),
             Value::Dict(_) => Err(Error::Message("invalid type for u128: map".to_string())),
             Value::List(_) => Err(Error::Message(

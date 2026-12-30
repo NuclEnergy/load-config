@@ -38,19 +38,19 @@ impl Loader {
         Self::new().env(&name).load_value()
     }
 
-    pub fn path<'a>(&self, path: &'a impl AsRef<Path>) -> Source<'a> {
+    pub fn path<'a, P: AsRef<Path> + ?Sized>(&self, path: &'a P) -> Source<'a> {
         Source {
             special: Special::Path(path.as_ref()),
         }
     }
 
-    pub fn env<'a>(&self, name: &'a impl AsRef<str>) -> Source<'a> {
+    pub fn env<'a, N: AsRef<str> + ?Sized>(&self, name: &'a N) -> Source<'a> {
         Source {
             special: Special::new_env(name.as_ref()),
         }
     }
 
-    pub fn text<'a>(&self, path: &'a impl AsRef<Path>) -> Source<'a> {
+    pub fn text<'a, P: AsRef<Path> + ?Sized>(&self, path: &'a P) -> Source<'a> {
         Source {
             special: Special::Text(path.as_ref()),
         }
