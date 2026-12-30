@@ -46,3 +46,13 @@ jobs:
       - run: rustup toolchain install stable --profile minimal --component clippy
       - run: cargo +stable clippy --locked --all-targets --no-default-features --features "${{ matrix.features }}" -- -D warnings
       - run: cargo +stable test --locked --no-default-features --features "${{ matrix.features }}"
+
+  # The only check that branch protection needs to require. It must always run,
+  # because GitHub treats a skipped check as passed.
+  ci-ok:
+    if: always()
+    needs: [lint, test, features]
+    runs-on: ubuntu-latest
+    steps:
+      - if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped')
+        run: exit 1
