@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.4.0] - 2026-12-31
+
+### Added
+
+- Fields next to `$path` override the loaded file. Maps are merged, other values are replaced, and an unset `$env` keeps the loaded value
+- Errors name the file or environment variable that holds the value, as in `services[3].port: invalid type for u16: out of range (in services/orders.toml)`
+
+### Changed
+
+- Errors about a directive also name its field and file
+- `Error::NotFound` is now a struct variant, and it and `Error::Field` have an `origin`. The enum and both variants are `#[non_exhaustive]`
+
 ## [0.3.0] - 2026-12-30
 
 ### Added

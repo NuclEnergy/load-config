@@ -10,6 +10,7 @@ pub mod error;
 mod format;
 pub mod loader;
 mod map;
+mod origin;
 mod special;
 mod value;
 #[cfg(feature = "yaml")]

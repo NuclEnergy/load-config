@@ -4,6 +4,7 @@ use serde_core::de::DeserializeOwned;
 
 use crate::{
     Error, Format,
+    origin::Origins,
     special::{Context, Special},
     value::Value,
 };
@@ -108,17 +109,18 @@ impl<'a> Source<'a> {
     where
         T: DeserializeOwned,
     {
-        T::deserialize(self.resolve()?)
+        let (value, origins) = self.resolve()?;
+        T::deserialize(value).map_err(|err| err.find_origin(&origins))
     }
 
     pub fn load_value(&self) -> Result<Value, Error> {
-        match self.resolve()? {
+        match self.resolve()?.0 {
             unset @ Value::UnsetEnv(_) => Err(unset.mismatch("")),
             value => Ok(value),
         }
     }
 
-    fn resolve(&self) -> Result<Value, Error> {
+    fn resolve(&self) -> Result<(Value, Origins), Error> {
         let mut context = match &self.root {
             Some(root) => Context::with_root(root)?,
             None => Context::default(),

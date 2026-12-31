@@ -3,7 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::{Error, format::Format, value::Value};
+use crate::{Error, format::Format, origin::Origins, value::Value};
 
 /// State shared by everything read during one load.
 #[derive(Default)]
@@ -101,7 +101,7 @@ impl<'a> Special<'a> {
         &self,
         base_dir: Option<&Path>,
         context: &mut Context,
-    ) -> Result<Value, Error> {
+    ) -> Result<(Value, Origins), Error> {
         match self {
             Self::Path(path) => {
                 load_value_from_path(&context.resolve_path(path, base_dir), context)
@@ -109,18 +109,23 @@ impl<'a> Special<'a> {
             Self::Env(name) => load_value_from_env(name, context),
             // Text content is a leaf: it is neither parsed nor scanned for directives.
             Self::Text(path) => {
-                read_file(&context.resolve_path(path, base_dir), context).map(Value::String)
+                let path = context.resolve_path(path, base_dir);
+                let text = read_file(&path, context)?;
+                let origin = Origins::default().or_named(&path.display().to_string());
+                Ok((Value::String(text), origin))
             }
             Self::Glob(pattern) => load_values_from_glob(pattern, base_dir, context),
         }
     }
 }
 
-fn load_value_from_env(name: &str, context: &mut Context) -> Result<Value, Error> {
+fn load_value_from_env(name: &str, context: &mut Context) -> Result<(Value, Origins), Error> {
     let value = match std::env::var(name) {
         Ok(value) => value,
         // Whether this is an error depends on `$default` and on the type of the field.
-        Err(VarError::NotPresent) => return Ok(Value::UnsetEnv(name.to_owned())),
+        Err(VarError::NotPresent) => {
+            return Ok((Value::UnsetEnv(name.to_owned()), Origins::default()));
+        }
         // The error's own message prints the value, which may be a secret.
         Err(VarError::NotUnicode(_)) => {
             return Err(Error::Message(format!(
@@ -133,18 +138,20 @@ fn load_value_from_env(name: &str, context: &mut Context) -> Result<Value, Error
         parse_string_like_value(&value),
         None,
         format!("$env {name}"),
+        &format!("environment variable {name}"),
         context,
     )
 }
 
 /// Resolves the directives inside a loaded source, rejecting a source that is
-/// already being loaded further up the chain.
+/// already being loaded further up the chain. `name` is how errors refer to it.
 fn resolve_source(
     value: Value,
     base_dir: Option<&Path>,
     source: String,
+    name: &str,
     context: &mut Context,
-) -> Result<Value, Error> {
+) -> Result<(Value, Origins), Error> {
     if let Some(start) = context.chain.iter().position(|active| *active == source) {
         return Err(Error::Message(format!(
             "circular reference: {} -> {source}",
@@ -153,10 +160,12 @@ fn resolve_source(
     }
 
     context.chain.push(source);
-    let resolved = value.resolve_within(base_dir, context)?;
+    let (value, origins) = value
+        .resolve_within(base_dir, context)
+        .map_err(|err| err.with_origin(name))?;
     context.chain.pop();
 
-    Ok(resolved)
+    Ok((value, origins.or_named(name)))
 }
 
 /// Loads every matching file as `$path` would, ordered by file name so that the
@@ -165,7 +174,7 @@ fn load_values_from_glob(
     pattern: &Path,
     base_dir: Option<&Path>,
     context: &mut Context,
-) -> Result<Value, Error> {
+) -> Result<(Value, Origins), Error> {
     let name_pattern = pattern.file_name().unwrap_or_default().to_string_lossy();
     let in_directory = pattern
         .parent()
@@ -206,11 +215,16 @@ fn load_values_from_glob(
     }
 
     names.sort();
-    names
-        .iter()
-        .map(|name| load_value_from_path(&dir.join(name), context))
-        .collect::<Result<Vec<_>, _>>()
-        .map(Value::List)
+    let mut values = Vec::with_capacity(names.len());
+    let mut origins = Origins::default();
+    for (index, name) in names.iter().enumerate() {
+        let (value, origin) =
+            load_value_from_path(&dir.join(name), context).map_err(|err| err.in_element(index))?;
+        origins.add_element(index, origin);
+        values.push(value);
+    }
+
+    Ok((Value::List(values), origins))
 }
 
 /// Matches `name` against a pattern in which `*` stands for any run of characters.
@@ -242,7 +256,7 @@ fn read_file(path: &Path, context: &Context) -> Result<String, Error> {
         .map_err(|err| Error::Message(format!("failed to read {}: {err}", path.display())))
 }
 
-fn load_value_from_path(path: &Path, context: &mut Context) -> Result<Value, Error> {
+fn load_value_from_path(path: &Path, context: &mut Context) -> Result<(Value, Origins), Error> {
     let content = read_file(path, context)?;
 
     let ext = path
@@ -262,7 +276,8 @@ fn load_value_from_path(path: &Path, context: &mut Context) -> Result<Value, Err
             path.display()
         )));
     };
-    let value = format.parse(&content, &path.display().to_string())?;
+    let name = path.display().to_string();
+    let value = format.parse(&content, &name)?;
 
     // The same file can be reached through different relative paths or symlinks.
     let source = std::fs::canonicalize(path)
@@ -270,7 +285,7 @@ fn load_value_from_path(path: &Path, context: &mut Context) -> Result<Value, Err
         .display()
         .to_string();
 
-    resolve_source(value, path.parent(), source, context)
+    resolve_source(value, path.parent(), source, &name, context)
 }
 
 /// Parses JSON, falling back to the verbatim text.

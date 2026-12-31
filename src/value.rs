@@ -5,6 +5,7 @@ use serde_core::de::{Deserialize, DeserializeOwned, Deserializer, MapAccess, Seq
 use crate::{
     Error,
     map::Map,
+    origin::Origins,
     special::{Context, Special},
 };
 
@@ -142,31 +143,54 @@ impl Value {
 
     pub fn resolve_specials(self, base_dir: Option<&Path>) -> Result<Self, Error> {
         self.resolve_within(base_dir, &mut Context::default())
+            .map(|(value, _)| value)
     }
 
     pub(crate) fn resolve_within(
         self,
         base_dir: Option<&Path>,
         context: &mut Context,
-    ) -> Result<Self, Error> {
+    ) -> Result<(Self, Origins), Error> {
         match self {
             Self::Dict(dict) => Self::resolve_dict_specials(dict, base_dir, context),
             Self::List(list) => {
                 let mut resolved = Vec::with_capacity(list.len());
-                for value in list {
-                    resolved.push(value.resolve_within(base_dir, context)?);
+                let mut origins = Origins::default();
+                for (index, value) in list.into_iter().enumerate() {
+                    let (value, origin) = value
+                        .resolve_within(base_dir, context)
+                        .map_err(|err| err.in_element(index))?;
+                    origins.add_element(index, origin);
+                    resolved.push(value);
                 }
-                Ok(Self::List(resolved))
+                Ok((Self::List(resolved), origins))
             }
-            value => Ok(value),
+            value => Ok((value, Origins::default())),
         }
+    }
+
+    fn resolve_members(
+        members: Dict,
+        base_dir: Option<&Path>,
+        context: &mut Context,
+    ) -> Result<(Dict, Origins), Error> {
+        let mut resolved = Map::default();
+        let mut origins = Origins::default();
+        for (key, value) in members {
+            let (value, origin) = value
+                .resolve_within(base_dir, context)
+                .map_err(|err| err.in_member(&key))?;
+            origins.add_member(&key, origin);
+            resolved.insert(key, value);
+        }
+        Ok((resolved, origins))
     }
 
     fn resolve_dict_specials(
         dict: Dict,
         base_dir: Option<&Path>,
         context: &mut Context,
-    ) -> Result<Self, Error> {
+    ) -> Result<(Self, Origins), Error> {
         let mut directive = None;
         let mut default = None;
         let mut members = Map::default();
@@ -174,28 +198,36 @@ impl Value {
         for (key, value) in dict {
             if key == "$default" {
                 default = Some(value);
-            } else if directive.is_none() && Special::is_special_key(&key) {
+            } else if Special::is_special_key(&key) {
+                if let Some((other, _)) = directive {
+                    // Without `preserve_order`, the members come in random order.
+                    let (first, second) = if other < key {
+                        (other, key)
+                    } else {
+                        (key, other)
+                    };
+                    return Err(Error::Message(format!(
+                        "special members {first} and {second} cannot be combined"
+                    )));
+                }
                 directive = Some((key, value));
             } else {
                 members.insert(key, value);
             }
         }
 
-        let Some((key, value)) = directive else {
-            if default.is_some() {
-                return Err(Error::Message(
-                    "special member $default can only be used with $env".to_string(),
-                ));
-            }
+        if default.is_some() && !matches!(&directive, Some((key, _)) if key == "$env") {
+            return Err(Error::Message(
+                "special member $default can only be used with $env".to_string(),
+            ));
+        }
 
-            let mut resolved = Map::default();
-            for (key, value) in members {
-                resolved.insert(key, value.resolve_within(base_dir, context)?);
-            }
-            return Ok(Self::Dict(resolved));
+        let Some((key, value)) = directive else {
+            let (resolved, origins) = Self::resolve_members(members, base_dir, context)?;
+            return Ok((Self::Dict(resolved), origins));
         };
 
-        if !members.is_empty() || (default.is_some() && key != "$env") {
+        if !members.is_empty() && key != "$path" {
             return Err(Error::Message(format!(
                 "special member {key} cannot be combined with other members"
             )));
@@ -215,9 +247,22 @@ impl Value {
             _ => unreachable!("checked by is_special_key"),
         };
 
-        match (special.load_value_within(base_dir, context)?, default) {
-            (Self::UnsetEnv(_), Some(default)) => default.resolve_within(base_dir, context),
-            (value, _) => Ok(value),
+        let loaded = special.load_value_within(base_dir, context)?;
+
+        if !members.is_empty() {
+            let (Self::Dict(base), base_origins) = loaded else {
+                return Err(loaded.0.mismatch(
+                    "special member $path must load a map to combine it with other members, got",
+                ));
+            };
+            let (overrides, override_origins) = Self::resolve_members(members, base_dir, context)?;
+            let (merged, origins) = merge(base, base_origins, overrides, override_origins);
+            return Ok((Self::Dict(merged), origins));
+        }
+
+        match (loaded, default) {
+            ((Self::UnsetEnv(_), _), Some(default)) => default.resolve_within(base_dir, context),
+            (loaded, _) => Ok(loaded),
         }
     }
 
@@ -241,6 +286,39 @@ impl Value {
 
         Error::Message(format!("{expectation} {kind}"))
     }
+}
+
+/// Overrides members of `base`. Maps are merged and anything else is replaced.
+fn merge(
+    mut base: Dict,
+    mut base_origins: Origins,
+    overrides: Dict,
+    mut override_origins: Origins,
+) -> (Dict, Origins) {
+    let mut origins = override_origins.same_name();
+    for key in base.keys() {
+        origins.add_member(key, base_origins.take_member(key));
+    }
+
+    for (key, value) in overrides {
+        let mut origin = override_origins.take_member(&key);
+
+        match (base.get_mut(&key), value) {
+            // An unset variable has nothing to override with.
+            (Some(_), Value::UnsetEnv(_)) => continue,
+            (Some(Value::Dict(old)), Value::Dict(new)) => {
+                (*old, origin) = merge(std::mem::take(old), origins.take_member(&key), new, origin);
+            }
+            (Some(old), new) => *old = new,
+            (None, new) => {
+                base.insert(key.clone(), new);
+            }
+        }
+
+        origins.add_member(&key, origin);
+    }
+
+    (base, origins)
 }
 
 fn parse_text<T: std::str::FromStr>(text: &str, target: &str) -> Result<T, Error> {

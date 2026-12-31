@@ -52,12 +52,15 @@ fn unset_variable_is_none_for_optional_fields() {
 fn assert_names_field_and_variable<T: DeserializeOwned + Debug>(file: &str) {
     let content = r#"{"field": {"$env": "LOAD_CONFIG_TEST_UNSET"}}"#;
 
-    assert_eq!(
-        load::<HashMap<String, T>>(file, content)
-            .unwrap_err()
-            .to_string(),
-        "field: failed to read environment variable LOAD_CONFIG_TEST_UNSET: \
-         environment variable not found"
+    let msg = load::<HashMap<String, T>>(file, content)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        msg.starts_with(
+            "field: failed to read environment variable LOAD_CONFIG_TEST_UNSET: \
+             environment variable not found (in "
+        ),
+        "{msg}"
     );
 }
 
@@ -165,7 +168,7 @@ fn default_only_works_with_env() {
         (
             "default_path.json",
             r#"{"$path": "a.json", "$default": 1}"#,
-            "special member $path cannot be combined with other members",
+            "special member $default can only be used with $env",
         ),
         (
             "default_extra.json",
@@ -178,9 +181,7 @@ fn default_only_works_with_env() {
             "special member $default can only be used with $env",
         ),
     ] {
-        assert_eq!(
-            load::<u16>(name, content).unwrap_err().to_string(),
-            expected
-        );
+        let msg = load::<u16>(name, content).unwrap_err().to_string();
+        assert!(msg.starts_with(expected), "{msg}");
     }
 }
