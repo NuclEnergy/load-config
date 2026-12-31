@@ -74,6 +74,7 @@ pub enum Special<'a> {
     Env(&'a str),
     Text(&'a Path),
     Glob(&'a Path),
+    GlobText(&'a Path),
 }
 
 impl<'a> Special<'a> {
@@ -89,12 +90,16 @@ impl<'a> Special<'a> {
         Self::Glob(Path::new(pattern))
     }
 
+    pub(crate) fn new_glob_text(pattern: &'a str) -> Self {
+        Self::GlobText(Path::new(pattern))
+    }
+
     pub(crate) fn new_env(env: &'a str) -> Self {
         Self::Env(env)
     }
 
     pub(crate) fn is_special_key(key: &str) -> bool {
-        matches!(key, "$path" | "$env" | "$text" | "$glob")
+        matches!(key, "$path" | "$env" | "$text" | "$glob" | "$glob_text")
     }
 
     pub(crate) fn load_value_within(
@@ -107,14 +112,13 @@ impl<'a> Special<'a> {
                 load_value_from_path(&context.resolve_path(path, base_dir), context)
             }
             Self::Env(name) => load_value_from_env(name, context),
-            // Text content is a leaf: it is neither parsed nor scanned for directives.
-            Self::Text(path) => {
-                let path = context.resolve_path(path, base_dir);
-                let text = read_file(&path, context)?;
-                let origin = Origins::default().or_named(&path.display().to_string());
-                Ok((Value::String(text), origin))
+            Self::Text(path) => load_text_from_path(&context.resolve_path(path, base_dir), context),
+            Self::Glob(pattern) => {
+                load_values_from_glob(pattern, base_dir, context, load_value_from_path)
             }
-            Self::Glob(pattern) => load_values_from_glob(pattern, base_dir, context),
+            Self::GlobText(pattern) => {
+                load_values_from_glob(pattern, base_dir, context, load_text_from_path)
+            }
         }
     }
 }
@@ -168,12 +172,13 @@ fn resolve_source(
     Ok((value, origins.or_named(name)))
 }
 
-/// Loads every matching file as `$path` would, ordered by file name so that the
+/// Loads every matching file with `load_file`, ordered by file name so that the
 /// result does not depend on the platform's directory order.
 fn load_values_from_glob(
     pattern: &Path,
     base_dir: Option<&Path>,
     context: &mut Context,
+    load_file: impl Fn(&Path, &mut Context) -> Result<(Value, Origins), Error>,
 ) -> Result<(Value, Origins), Error> {
     let name_pattern = pattern.file_name().unwrap_or_default().to_string_lossy();
     let in_directory = pattern
@@ -182,7 +187,7 @@ fn load_values_from_glob(
 
     if in_directory || name_pattern.contains("**") {
         return Err(Error::Message(format!(
-            "invalid $glob pattern {}: only * in the file name is supported",
+            "invalid glob pattern {}: only * in the file name is supported",
             pattern.display()
         )));
     }
@@ -219,7 +224,7 @@ fn load_values_from_glob(
     let mut origins = Origins::default();
     for (index, name) in names.iter().enumerate() {
         let (value, origin) =
-            load_value_from_path(&dir.join(name), context).map_err(|err| err.in_element(index))?;
+            load_file(&dir.join(name), context).map_err(|err| err.in_element(index))?;
         origins.add_element(index, origin);
         values.push(value);
     }
@@ -256,6 +261,13 @@ fn read_file(path: &Path, context: &Context) -> Result<String, Error> {
         .map_err(|err| Error::Message(format!("failed to read {}: {err}", path.display())))
 }
 
+/// Text content is a leaf: it is neither parsed nor scanned for directives.
+fn load_text_from_path(path: &Path, context: &mut Context) -> Result<(Value, Origins), Error> {
+    let text = read_file(path, context)?;
+    let origin = Origins::default().or_named(&path.display().to_string());
+    Ok((Value::String(text), origin))
+}
+
 fn load_value_from_path(path: &Path, context: &mut Context) -> Result<(Value, Origins), Error> {
     let content = read_file(path, context)?;
 
@@ -266,13 +278,13 @@ fn load_value_from_path(path: &Path, context: &mut Context) -> Result<(Value, Or
 
     let Some(ext) = ext else {
         return Err(Error::Message(format!(
-            "cannot determine file format for {}; use $text to load it as plain text",
+            "cannot determine file format for {}; use $text or $glob_text to load it as plain text",
             path.display()
         )));
     };
     let Some(format) = Format::from_extension(&ext) else {
         return Err(Error::Message(format!(
-            "unsupported file extension .{ext} for {}; use $text to load it as plain text",
+            "unsupported file extension .{ext} for {}; use $text or $glob_text to load it as plain text",
             path.display()
         )));
     };

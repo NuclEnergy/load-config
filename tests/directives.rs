@@ -96,7 +96,7 @@ fn same_file_can_be_used_twice_without_being_circular() {
 
 #[test]
 fn directive_with_siblings_is_rejected() {
-    for directive in ["$env", "$text", "$glob"] {
+    for directive in ["$env", "$text", "$glob", "$glob_text"] {
         for (name, content) in [
             (
                 "first",
@@ -215,7 +215,7 @@ fn glob_rejects_wildcards_outside_the_file_name() {
 
         let msg = load_error(dir.join("root.json"));
         let expected =
-            format!("invalid $glob pattern {pattern}: only * in the file name is supported (in ");
+            format!("invalid glob pattern {pattern}: only * in the file name is supported (in ");
         assert!(msg.starts_with(&expected), "{msg}");
     }
 }
@@ -234,6 +234,45 @@ fn glob_reports_files_it_cannot_load() {
     let msg = load_error(dir.join("root.json"));
 
     assert!(msg.contains("unsupported file extension .txt"), "{msg}");
+}
+
+#[test]
+fn glob_text_loads_matching_files_verbatim() {
+    let dir = write_files(
+        "glob_text",
+        &[
+            ("root.json", r#"{"texts": {"$glob_text": "texts/*"}}"#),
+            ("texts/b.pem", "first\r\nsecond\n"),
+            ("texts/a.json", r#"{"$path": "missing.json"}"#),
+            ("texts/no_extension", "3306"),
+            ("texts/.hidden", "hidden"),
+            ("texts/directory/c.pem", "nested"),
+        ],
+    );
+
+    let config: HashMap<String, Vec<String>> = Loader::load_path(dir.join("root.json")).unwrap();
+
+    assert_eq!(
+        config["texts"],
+        [r#"{"$path": "missing.json"}"#, "first\r\nsecond\n", "3306"]
+    );
+}
+
+#[test]
+fn glob_text_names_the_file_it_cannot_read() {
+    let dir = write_files(
+        "glob_text_binary",
+        &[
+            ("root.json", r#"{"certs": {"$glob_text": "certs/*"}}"#),
+            ("certs/a.pem", "text"),
+        ],
+    );
+    std::fs::write(dir.join("certs/b.der"), [0x30, 0x82, 0xff, 0xfe]).unwrap();
+
+    let msg = load_error(dir.join("root.json"));
+
+    assert!(msg.starts_with("certs[1]: failed to read "), "{msg}");
+    assert!(msg.contains("b.der"), "{msg}");
 }
 
 #[cfg(unix)]

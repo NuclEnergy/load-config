@@ -65,6 +65,7 @@ All features are on by default: `json`, `json5`, `toml`, `yaml`, and `preserve_o
 | `{ "$glob": "services/*.toml" }` | A list with every matching config file |
 | `{ "$env": "APP_PORT" }` | The value of an environment variable |
 | `{ "$text": "server.pem" }` | The exact contents of a UTF-8 file, as a string |
+| `{ "$glob_text": "certs/*.pem" }` | A list with the exact contents of every matching UTF-8 file |
 
 Directives work in every format and at any level, including the top level of a file. Loaded files can contain directives too.
 
@@ -95,11 +96,11 @@ host = "db.internal"
 - `String` fields get the exact text. Numeric and boolean fields parse it.
 - Objects, arrays, and quoted strings are parsed as JSON, which needs the `json` feature.
 
-### `$glob`
+### `$glob` and `$glob_text`
 
 - `*` is the only wildcard, and only in the file name. Hidden files and directories are skipped.
 - Files are sorted by name as text, so `10.toml` comes before `2.toml`. They are never merged.
-- Matching no files is an error, and so is matching a file that is not a supported format.
+- Matching no files is an error. So is matching a file that is not a supported format, or for `$glob_text`, not UTF-8.
 - In YAML, quote a pattern that starts with `*`.
 
 ## Loading

@@ -98,6 +98,7 @@ fn files_outside_the_root_are_refused() {
     }
     assert_refused(load_directive(&dir, "$text", "../outside.json"));
     assert_refused(load_directive(&dir, "$glob", "../*.json"));
+    assert_refused(load_directive(&dir, "$glob_text", "../*.json"));
 
     let loader = Loader::new().root(dir.join("conf"));
     assert_refused(loader.path(&absolute).load());
@@ -122,6 +123,7 @@ fn symlinks_cannot_leave_the_root() {
     assert_refused(load_directive(&dir, "$text", "bad.json"));
     assert_refused(load_directive(&dir, "$path", "bad_dir/a.json"));
     assert_refused(load_directive(&dir, "$glob", "bad*.json"));
+    assert_refused(load_directive(&dir, "$glob_text", "bad*.json"));
     assert_refused(load_directive(&dir, "$glob", "bad_dir/*.json"));
 
     // The root itself may be a symlink.
