@@ -51,7 +51,7 @@ fn main() -> Result<(), load_config::Error> {
 
 ```toml
 [dependencies]
-load-config = "0.4"
+load-config = "0.5"
 serde = { version = "1", features = ["derive"] }
 ```
 
