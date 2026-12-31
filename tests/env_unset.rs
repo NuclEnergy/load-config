@@ -168,7 +168,7 @@ fn default_only_works_with_env() {
         (
             "default_path.json",
             r#"{"$path": "a.json", "$default": 1}"#,
-            "special member $path cannot be combined with other members",
+            "special member $default can only be used with $env",
         ),
         (
             "default_extra.json",

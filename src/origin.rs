@@ -19,6 +19,25 @@ impl Origins {
         self
     }
 
+    /// Starts the origins of a map that overrides another one with `self`.
+    pub(crate) fn same_name(&self) -> Self {
+        Self {
+            name: self.name.clone(),
+            children: HashMap::new(),
+        }
+    }
+
+    /// Removes the origins of a member, which then no longer depend on the parent.
+    pub(crate) fn take_member(&mut self, key: &str) -> Self {
+        let mut child = self
+            .children
+            .remove(&member_segment(key))
+            .unwrap_or_default();
+        child.name = child.name.or_else(|| self.name.clone());
+        child
+    }
+
+    /// Sets the origins of a member, replacing any that it had.
     pub(crate) fn add_member(&mut self, key: &str, child: Self) {
         self.add(member_segment(key), child);
     }
@@ -30,6 +49,8 @@ impl Origins {
     fn add(&mut self, segment: String, child: Self) {
         if child.name.is_some() || !child.children.is_empty() {
             self.children.insert(segment, child);
+        } else {
+            self.children.remove(&segment);
         }
     }
 

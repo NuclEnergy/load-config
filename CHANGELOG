@@ -4,6 +4,7 @@
 
 ### Added
 
+- Fields next to `$path` override the loaded file. Maps are merged, other values are replaced, and an unset `$env` keeps the loaded value
 - Errors name the file or environment variable that holds the value, as in `services[3].port: invalid type for u16: out of range (in services/orders.toml)`
 
 ### Changed

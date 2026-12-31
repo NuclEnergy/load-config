@@ -6,7 +6,7 @@
 [![Rust version](https://img.shields.io/crates/msrv/load-config)](https://github.com/NuclEnergy/load-config/blob/main/Cargo.toml)
 [![License](https://img.shields.io/crates/l/load-config)](https://github.com/NuclEnergy/load-config/blob/main/LICENSE)
 
-Load typed configuration from JSON, JSON5, TOML, YAML, environment variables, or strings. A config file can pull in other files and variables:
+Load typed configuration from JSON, JSON5, TOML, YAML, environment variables, or strings. A config file can pull in other files and variables. A value that does not fit its type, such as `3306.7` for a port, is an error instead of being rounded.
 
 ```toml
 # config.toml
@@ -69,8 +69,25 @@ All features are on by default: `json`, `json5`, `toml`, `yaml`, and `preserve_o
 Directives work in every format and at any level, including the top level of a file. Loaded files can contain directives too.
 
 - Relative paths start at the file that contains the directive.
-- A directive must be the only field in its object, except for `$default` next to `$env`.
+- A directive must be the only field in its object, except for overrides next to `$path` and `$default` next to `$env`.
 - Circular references are an error.
+
+### `$path`
+
+Fields next to `$path` override the loaded file:
+
+```toml
+# production.toml
+"$path" = "base.toml"
+port = { "$env" = "APP_PORT" }
+
+[database]
+host = "db.internal"
+```
+
+- Maps are merged, so the other `database` fields of `base.toml` stay. Lists and other values are replaced.
+- If an `$env` variable is not set, the value from the loaded file stays.
+- Overrides can be chained: `base.toml` can have a `$path` of its own.
 
 ### `$env`
 
@@ -114,13 +131,13 @@ TOML dates load into a `String` or `toml::value::Datetime`.
 
 ## Errors
 
-Conversion errors name the field:
+Errors name the field, and the file or variable that its value came from:
 
 ```text
-web.ports[1].port: invalid type for u16: out of range
+services[3].port: invalid type for u16: out of range (in services/orders.toml)
 ```
 
-`Error::Field` and `Error::NotFound` hold this path. Messages leave out the value, which may be a secret, except for unknown enum variants and errors from custom `Deserialize` implementations.
+`Error::Field` and `Error::NotFound` hold both as `path` and `origin`. For a `#[serde(flatten)]` field, serde only reports the struct around it, so the origin may be missing. Messages leave out the value, which may be a secret, except for unknown enum variants and errors from custom `Deserialize` implementations.
 
 ## License
 

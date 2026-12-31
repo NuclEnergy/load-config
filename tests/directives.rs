@@ -96,7 +96,7 @@ fn same_file_can_be_used_twice_without_being_circular() {
 
 #[test]
 fn directive_with_siblings_is_rejected() {
-    for directive in ["$path", "$env", "$text", "$glob"] {
+    for directive in ["$env", "$text", "$glob"] {
         for (name, content) in [
             (
                 "first",
