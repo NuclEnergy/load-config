@@ -244,6 +244,7 @@ impl Value {
             "$env" => Special::new_env(&raw),
             "$text" => Special::new_text(&raw),
             "$glob" => Special::new_glob(&raw),
+            "$glob_text" => Special::new_glob_text(&raw),
             _ => unreachable!("checked by is_special_key"),
         };
 

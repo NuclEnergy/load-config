@@ -1,5 +1,15 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- `$glob_text` special directive that loads every matching file verbatim into a list of strings, sorted by file name
+
+### Changed
+
+- `$glob_text` is now a reserved key
+
 ## [0.4.0] - 2026-12-31
 
 ### Added
