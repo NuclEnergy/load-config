@@ -5,6 +5,7 @@ use serde_core::de::{Deserialize, DeserializeOwned, Deserializer, MapAccess, Seq
 use crate::{
     Error,
     map::Map,
+    origin::Origins,
     special::{Context, Special},
 };
 
@@ -142,31 +143,54 @@ impl Value {
 
     pub fn resolve_specials(self, base_dir: Option<&Path>) -> Result<Self, Error> {
         self.resolve_within(base_dir, &mut Context::default())
+            .map(|(value, _)| value)
     }
 
     pub(crate) fn resolve_within(
         self,
         base_dir: Option<&Path>,
         context: &mut Context,
-    ) -> Result<Self, Error> {
+    ) -> Result<(Self, Origins), Error> {
         match self {
             Self::Dict(dict) => Self::resolve_dict_specials(dict, base_dir, context),
             Self::List(list) => {
                 let mut resolved = Vec::with_capacity(list.len());
-                for value in list {
-                    resolved.push(value.resolve_within(base_dir, context)?);
+                let mut origins = Origins::default();
+                for (index, value) in list.into_iter().enumerate() {
+                    let (value, origin) = value
+                        .resolve_within(base_dir, context)
+                        .map_err(|err| err.in_element(index))?;
+                    origins.add_element(index, origin);
+                    resolved.push(value);
                 }
-                Ok(Self::List(resolved))
+                Ok((Self::List(resolved), origins))
             }
-            value => Ok(value),
+            value => Ok((value, Origins::default())),
         }
+    }
+
+    fn resolve_members(
+        members: Dict,
+        base_dir: Option<&Path>,
+        context: &mut Context,
+    ) -> Result<(Dict, Origins), Error> {
+        let mut resolved = Map::default();
+        let mut origins = Origins::default();
+        for (key, value) in members {
+            let (value, origin) = value
+                .resolve_within(base_dir, context)
+                .map_err(|err| err.in_member(&key))?;
+            origins.add_member(&key, origin);
+            resolved.insert(key, value);
+        }
+        Ok((resolved, origins))
     }
 
     fn resolve_dict_specials(
         dict: Dict,
         base_dir: Option<&Path>,
         context: &mut Context,
-    ) -> Result<Self, Error> {
+    ) -> Result<(Self, Origins), Error> {
         let mut directive = None;
         let mut default = None;
         let mut members = Map::default();
@@ -188,11 +212,8 @@ impl Value {
                 ));
             }
 
-            let mut resolved = Map::default();
-            for (key, value) in members {
-                resolved.insert(key, value.resolve_within(base_dir, context)?);
-            }
-            return Ok(Self::Dict(resolved));
+            let (resolved, origins) = Self::resolve_members(members, base_dir, context)?;
+            return Ok((Self::Dict(resolved), origins));
         };
 
         if !members.is_empty() || (default.is_some() && key != "$env") {
@@ -216,8 +237,8 @@ impl Value {
         };
 
         match (special.load_value_within(base_dir, context)?, default) {
-            (Self::UnsetEnv(_), Some(default)) => default.resolve_within(base_dir, context),
-            (value, _) => Ok(value),
+            ((Self::UnsetEnv(_), _), Some(default)) => default.resolve_within(base_dir, context),
+            (loaded, _) => Ok(loaded),
         }
     }
 

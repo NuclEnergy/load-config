@@ -32,9 +32,11 @@ fn circular_path_reports_the_whole_chain() {
 
     let msg = load_error(dir.join("a.json"));
 
-    assert!(msg.starts_with("circular reference: "), "{msg}");
-    assert_eq!(msg.matches("a.json").count(), 2, "{msg}");
-    assert_eq!(msg.matches("b.json").count(), 1, "{msg}");
+    let (chain, origin) = msg.split_once(" (in ").unwrap();
+    assert!(chain.starts_with("b.a[0]: circular reference: "), "{msg}");
+    assert_eq!(chain.matches("a.json").count(), 2, "{msg}");
+    assert_eq!(chain.matches("b.json").count(), 1, "{msg}");
+    assert!(origin.ends_with("b.json)"), "{msg}");
 }
 
 #[test]
@@ -65,8 +67,9 @@ fn circular_env_returns_error() {
 
     assert_eq!(
         msg,
-        "circular reference: $env LOAD_CONFIG_TEST_CYCLE_A \
-         -> $env LOAD_CONFIG_TEST_CYCLE_B -> $env LOAD_CONFIG_TEST_CYCLE_A"
+        "[0]: circular reference: $env LOAD_CONFIG_TEST_CYCLE_A \
+         -> $env LOAD_CONFIG_TEST_CYCLE_B -> $env LOAD_CONFIG_TEST_CYCLE_A \
+         (in environment variable LOAD_CONFIG_TEST_CYCLE_B)"
     );
 }
 
@@ -106,9 +109,14 @@ fn directive_with_siblings_is_rejected() {
         ] {
             let dir = write_files(&format!("siblings_{name}"), &[("a.json", &content)]);
 
+            let path = dir.join("a.json");
+            let origin = path.display().to_string();
             assert_eq!(
-                load_error(dir.join("a.json")),
-                format!("special member {directive} cannot be combined with other members")
+                load_error(path),
+                format!(
+                    "db: special member {directive} cannot be combined with other members \
+                     (in {origin})"
+                )
             );
         }
     }
@@ -190,7 +198,7 @@ fn glob_without_matches_returns_error() {
 
     let msg = load_error(dir.join("no_match.json"));
     assert!(msg.starts_with("no files match "), "{msg}");
-    assert!(msg.ends_with("*.toml"), "{msg}");
+    assert!(msg.contains("*.toml (in "), "{msg}");
 
     let msg = load_error(dir.join("no_directory.json"));
     assert!(msg.starts_with("failed to read directory "), "{msg}");
@@ -205,10 +213,10 @@ fn glob_rejects_wildcards_outside_the_file_name() {
             &[("root.json", &content), ("items/a.json", "1")],
         );
 
-        assert_eq!(
-            load_error(dir.join("root.json")),
-            format!("invalid $glob pattern {pattern}: only * in the file name is supported")
-        );
+        let msg = load_error(dir.join("root.json"));
+        let expected =
+            format!("invalid $glob pattern {pattern}: only * in the file name is supported (in ");
+        assert!(msg.starts_with(&expected), "{msg}");
     }
 }
 
@@ -258,7 +266,7 @@ fn glob_that_matches_its_own_file_is_circular() {
 
     let msg = load_error(dir.join("root.json"));
 
-    assert!(msg.starts_with("circular reference: "), "{msg}");
+    assert!(msg.starts_with("[0]: circular reference: "), "{msg}");
 }
 
 /// Tests run in the package root, where the pattern has no directory part.

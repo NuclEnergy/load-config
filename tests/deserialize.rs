@@ -228,7 +228,7 @@ fn missing_field_error_carries_the_full_path() {
         .unwrap_err();
 
     assert!(
-        matches!(&err, Error::NotFound(path) if path == "web.ports[0].port"),
+        matches!(&err, Error::NotFound { path, .. } if path == "web.ports[0].port"),
         "{err:?}"
     );
 }
